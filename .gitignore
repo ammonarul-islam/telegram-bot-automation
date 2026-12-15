@@ -1,0 +1,18 @@
+# গোপন তথ্য — কখনো GitHub-এ তুলবে না
+.env
+data/
+*.session
+*.session-journal
+config.json
+dataset.json
+results.json
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# অন্যান্য
+.DS_Store
+*.log
