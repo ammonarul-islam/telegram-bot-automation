@@ -12,144 +12,171 @@
   h2{font-size:18px;margin:0 0 12px}
   .sub{color:#94a3b8;line-height:1.65;margin:0 0 20px}
   .card{background:#1e293b;border:1px solid #334155;border-radius:14px;padding:16px;margin-bottom:14px}
-  .card.excel{border-color:#166534}
+  .card.live{border:2px solid #16a34a}
   label{display:block;font-size:14px;color:#cbd5e1;margin:0 0 6px}
-  input[type=text],input[type=number],input[type=password],input[type=file],select{width:100%;background:#0f172a;color:#e2e8f0;border:1px solid #475569;border-radius:10px;padding:11px 12px;font-size:16px}
+  input[type=text],input[type=number],input[type=password],input[type=file]{width:100%;background:#0f172a;color:#e2e8f0;border:1px solid #475569;border-radius:10px;padding:11px 12px;font-size:16px}
   button{border:0;border-radius:10px;padding:11px 16px;font-size:15px;cursor:pointer;background:#2563eb;color:#fff}
   button:active{transform:scale(.98)}
   button:disabled{opacity:.45;cursor:not-allowed}
-  .green{background:#16a34a}.ghost{background:#334155}.danger{background:#b91c1c}.small{padding:7px 11px;font-size:13px}
+  .green{background:#16a34a}.ghost{background:#334155}.danger{background:#b91c1c}
   .row{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
-  .step-head{display:flex;justify-content:space-between;align-items:center;gap:10px;margin-bottom:12px}
-  .step-no{font-weight:700;font-size:17px}
   .grid{display:grid;grid-template-columns:1fr 1fr;gap:12px}
   @media(max-width:640px){.grid{grid-template-columns:1fr}}
   .toggle{display:flex;align-items:center;gap:10px;cursor:pointer;font-size:15px;color:#e2e8f0}
   .toggle input{width:20px;height:20px;accent-color:#16a34a}
   .hint{font-size:13px;color:#94a3b8;line-height:1.6;margin-top:6px}
   .warn{color:#fbbf24}
-  .ok{color:#4ade80}
-  .bad{color:#f87171}
   pre{background:#020617;border:1px solid #334155;border-radius:12px;padding:14px;white-space:pre-wrap;line-height:1.7;min-height:70px;max-height:420px;overflow:auto}
   table{border-collapse:collapse;width:100%;font-size:13px;margin-top:10px}
   th,td{border:1px solid #475569;padding:7px 9px;text-align:left;max-width:220px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
   th{background:#0f172a}
-  .hidden{display:none}
   .status{font-size:15px;line-height:1.7}
+  .flow{display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin:10px 0}
+  .chip{background:#0f172a;border:1px solid #475569;border-radius:999px;padding:6px 12px;font-size:14px}
+  .chip.excel{border-color:#166534}
+  .arrow{color:#94a3b8}
+  .live-grid{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+  @media(max-width:640px){.live-grid{grid-template-columns:1fr}}
+  .live-box{background:#0f172a;border:1px solid #334155;border-radius:12px;padding:12px;min-height:74px}
+  .live-box .k{font-size:13px;color:#94a3b8;margin-bottom:4px}
+  .live-box .v{font-size:18px;font-weight:700;line-height:1.5;word-break:break-word}
+  .live-box .v.small{font-size:15px;font-weight:400}
+  .bar{height:16px;background:#0f172a;border:1px solid #475569;border-radius:999px;overflow:hidden;margin:12px 0 6px}
+  .bar>div{height:100%;width:0%;background:#16a34a;transition:width .5s}
+  .dot{display:inline-block;width:11px;height:11px;border-radius:50%;background:#64748b;margin-right:8px;vertical-align:middle}
+  .dot.on{background:#4ade80;box-shadow:0 0 8px #4ade80}
 </style>
 </head>
 <body>
 <main>
   <h1>Telegram বট অটোমেশন</h1>
-  <p class="sub">বাটনে ক্লিক করতে হবে না। তুমি বাটনের নামগুলো set করে দেবে, ওয়েবসাইট ওই নামটাই বটে paste করে পাঠিয়ে দেবে। ধাপগুলো নিজে সাজাবে: বাটনের নাম, আবার বাটনের নাম, তারপর চাইলে Excel-এর A কলামের details, তারপর B, C, D — যেভাবে set করবে ঠিক সেভাবেই পাঠাবে। এক সারি শেষ হলে পরের সারির জন্য একই ক্রম আবার চলবে।</p>
+  <p class="sub">ক্রমটা fixed: <b>১ নম্বর বাটন → ২ নম্বর বাটন → ৩ নম্বর বাটন → A কলাম → B কলাম → C কলাম → D কলাম</b>। বাটনে ক্লিক করতে হবে না — তুমি বাটনের নাম লিখে দেবে, ওয়েবসাইট ওই নামটাই বটে paste করে পাঠিয়ে দেবে, তাতেই automatic কাজ হয়ে যাবে। এক সারি শেষ হলে আবার ১ নম্বর বাটন থেকে পরের সারির জন্য একই ক্রম চলতেই থাকবে।</p>
 
-  <div id="app">
-    <div class="card">
-      <h2>১. Telegram লগইন (একবারই)</h2>
-      <p class="status" id="telegramStatus">অবস্থা দেখা হচ্ছে…</p>
-      <div class="grid">
-        <div>
-          <label for="apiId">API ID</label>
-          <input type="number" id="apiId" placeholder="12345678">
-        </div>
-        <div>
-          <label for="apiHash">API hash</label>
-          <input type="password" id="apiHash" autocomplete="off" placeholder="API hash">
-          <p class="hint" id="apiHashHint"></p>
-        </div>
+  <div class="card">
+    <h2>১. Telegram লগইন (একবারই)</h2>
+    <p class="status" id="telegramStatus">অবস্থা দেখা হচ্ছে…</p>
+    <div class="grid">
+      <div>
+        <label for="apiId">API ID</label>
+        <input type="number" id="apiId" placeholder="12345678">
       </div>
-      <div style="height:10px"></div>
-      <label for="phone">ফোন নম্বর (দেশের কোডসহ)</label>
-      <input type="text" id="phone" placeholder="+8801... বা +33...">
-      <div style="height:10px"></div>
-      <div class="row">
-        <button id="sendCode">OTP পাঠাও</button>
-        <button class="ghost" id="logout">লগআউট / অ্যাকাউন্ট বদলাও</button>
+      <div>
+        <label for="apiHash">API hash</label>
+        <input type="password" id="apiHash" autocomplete="off" placeholder="API hash">
+        <p class="hint" id="apiHashHint"></p>
       </div>
-      <div style="height:14px"></div>
-      <div class="grid">
-        <div>
-          <label for="otp">OTP কোড</label>
-          <input type="text" id="otp" inputmode="numeric" autocomplete="one-time-code" placeholder="Telegram-এ আসা কোড">
-        </div>
-        <div>
-          <label for="twoFa">2FA পাসওয়ার্ড (থাকলে)</label>
-          <input type="password" id="twoFa" autocomplete="off" placeholder="শুধু 2FA থাকলে">
-        </div>
+    </div>
+    <div style="height:10px"></div>
+    <label for="phone">ফোন নম্বর (দেশের কোডসহ)</label>
+    <input type="text" id="phone" placeholder="+8801... বা +33...">
+    <div style="height:10px"></div>
+    <div class="row">
+      <button id="sendCode">OTP পাঠাও</button>
+      <button class="ghost" id="logout">লগআউট / অ্যাকাউন্ট বদলাও</button>
+    </div>
+    <div style="height:14px"></div>
+    <div class="grid">
+      <div>
+        <label for="otp">OTP কোড</label>
+        <input type="text" id="otp" inputmode="numeric" autocomplete="one-time-code" placeholder="Telegram-এ আসা কোড">
       </div>
-      <div style="height:10px"></div>
-      <button class="green" id="verify">লগইন করো</button>
-      <p class="hint">প্রথমবার একটা অ্যাকাউন্ট লগইন করলেই হবে, session backend-এ সেভ থাকবে — পরে আর লগইন লাগবে না। API hash, OTP বা 2FA পাসওয়ার্ড চ্যাটে পাঠিও না, শুধু এই পেজেই দাও।</p>
-      <p class="hint" id="loginInfo"></p>
-    </div>
-
-    <div class="card">
-      <h2>২. বট আর Excel ফাইল</h2>
-      <label for="bot">বটের username</label>
-      <input type="text" id="bot" placeholder="@botname">
-      <div style="height:14px"></div>
-      <label for="file">Excel (.xlsx) / CSV ফাইল</label>
-      <input type="file" id="file" accept=".xlsx,.csv">
-      <div style="height:10px"></div>
-      <label class="toggle"><input type="checkbox" id="hasHeader" checked> ফাইলের প্রথম সারি কলামের নাম (header), ডেটা শুরু দ্বিতীয় সারি থেকে</label>
-      <p class="hint" id="fileInfo">ফাইল আপলোড করলে A, B, C, D কলামের পাশে কলামের নামও দেখাবে।</p>
-      <div id="preview"></div>
-    </div>
-
-    <h2 style="margin:20px 0 12px">৩. ধাপ সাজাও</h2>
-    <div id="steps"></div>
-    <div class="row" style="margin:16px 0">
-      <button id="addButton">+ বাটনের নামের ধাপ যোগ করো</button>
-      <button class="green" id="addExcel">+ Excel information-এর ধাপ যোগ করো</button>
-    </div>
-    <div class="row" style="margin:0 0 8px">
-      <button class="ghost" id="simulate">প্রথম দুই সারি দিয়ে পরীক্ষা করো</button>
-      <button class="ghost" id="saveConfig">সেটিংস backend-এ সেভ করো</button>
-      <button class="ghost" id="exportBtn">সেটিংস ডাউনলোড করো</button>
-      <button class="ghost" id="importBtn">সেটিংস ফিরিয়ে আনো</button>
-      <input type="file" id="importFile" accept=".json,application/json" hidden>
-    </div>
-    <p class="hint" id="saveInfo">বাটনের নাম আর ধাপ এই ব্রাউজারেই auto-save হবে — পেজ বন্ধ করে আবার খুললেও হারাবে না।</p>
-
-    <div class="card">
-      <h2>৪. কাজ চালাও</h2>
-      <div class="row">
-        <button class="green" id="runBtn">▶ কাজ শুরু করো</button>
-        <button class="danger" id="stopBtn">■ Stop</button>
-        <button class="ghost" id="downloadTxt">রেজাল্ট TXT ডাউনলোড</button>
-        <button class="ghost" id="downloadCsv">রেজাল্ট CSV ডাউনলোড</button>
-        <button class="ghost" id="clearResults">আগের রেজাল্ট মোছো</button>
+      <div>
+        <label for="twoFa">2FA পাসওয়ার্ড (থাকলে)</label>
+        <input type="password" id="twoFa" autocomplete="off" placeholder="শুধু 2FA থাকলে">
       </div>
-      <p class="status" id="runStatus"></p>
-      <p class="hint">রেজাল্ট ফাইলে প্রতিটা এন্ট্রির পাশে তারিখ থাকবে। বটের রিপ্লাইও তারিখ-সময়সহ ধরা হবে।</p>
     </div>
+    <div style="height:10px"></div>
+    <button class="green" id="verify">লগইন করো</button>
+    <p class="hint">প্রথমবার একটা অ্যাকাউন্ট লগইন করলেই হবে, session backend-এ সেভ থাকবে — পরে আর লগইন লাগবে না। API hash, OTP বা 2FA পাসওয়ার্ড চ্যাটে পাঠিও না, শুধু এই পেজেই দাও।</p>
+    <p class="hint" id="loginInfo"></p>
+  </div>
 
-    <div class="card">
-      <label>লগ</label>
-      <pre id="log">এখনো কিছু হয়নি।</pre>
+  <div class="card">
+    <h2>২. বট আর Excel ফাইল</h2>
+    <label for="bot">বটের username</label>
+    <input type="text" id="bot" placeholder="@botname">
+    <div style="height:14px"></div>
+    <label for="file">Excel (.xlsx) / CSV ফাইল</label>
+    <input type="file" id="file" accept=".xlsx,.csv">
+    <div style="height:10px"></div>
+    <label class="toggle"><input type="checkbox" id="hasHeader" checked> ফাইলের প্রথম সারি কলামের নাম (header), ডেটা শুরু দ্বিতীয় সারি থেকে</label>
+    <p class="hint" id="fileInfo">ফাইল আপলোড করলে A, B, C, D কলামের পাশে কলামের নামও দেখাবে।</p>
+    <div id="preview"></div>
+  </div>
+
+  <div class="card">
+    <h2>৩. তিনটা বাটনের নাম লেখো</h2>
+    <p class="hint" style="margin:0 0 12px">বাটনের নাম হুবহু লেখো — এই নামটাই বটে paste করে পাঠাবে, ক্লিক লাগবে না।</p>
+    <label for="btn1">১ নম্বর বাটন (First button)</label>
+    <input type="text" id="btn1" placeholder="১ নম্বর বাটনের নাম">
+    <div style="height:10px"></div>
+    <label for="btn2">২ নম্বর বাটন</label>
+    <input type="text" id="btn2" placeholder="২ নম্বর বাটনের নাম">
+    <div style="height:10px"></div>
+    <label for="btn3">৩ নম্বর বাটন</label>
+    <input type="text" id="btn3" placeholder="৩ নম্বর বাটনের নাম">
+    <div style="height:14px"></div>
+    <label>তারপর Excel থেকে এই ক্রমেই যাবে</label>
+    <div class="flow">
+      <span class="chip">১ বাটন</span><span class="arrow">→</span>
+      <span class="chip">২ বাটন</span><span class="arrow">→</span>
+      <span class="chip">৩ বাটন</span><span class="arrow">→</span>
+      <span class="chip excel">A কলাম</span><span class="arrow">→</span>
+      <span class="chip excel">B কলাম</span><span class="arrow">→</span>
+      <span class="chip excel">C কলাম</span><span class="arrow">→</span>
+      <span class="chip excel">D কলাম</span><span class="arrow">↺ পরের সারি</span>
     </div>
+    <div style="height:6px"></div>
+    <label for="wait">প্রতিটা মেসেজ পাঠানোর পর কত সেকেন্ড অপেক্ষা করবে?</label>
+    <input type="number" id="wait" min="0" step="1" value="2">
+    <p class="hint" id="saveInfo">বাটনের নাম এই ব্রাউজারেই auto-save হবে — পেজ বন্ধ করে আবার খুললেও হারাবে না।</p>
+  </div>
+
+  <div class="card">
+    <h2>৪. কাজ চালাও</h2>
+    <div class="row">
+      <button class="green" id="runBtn">▶ কাজ শুরু করো</button>
+      <button class="danger" id="stopBtn" disabled>■ Stop</button>
+      <button class="ghost" id="downloadTxt">রেজাল্ট TXT ডাউনলোড</button>
+      <button class="ghost" id="downloadCsv">রেজাল্ট CSV ডাউনলোড</button>
+      <button class="ghost" id="clearResults">আগের রেজাল্ট মোছো</button>
+    </div>
+    <p class="hint warn" id="runWarn"></p>
+    <p class="hint">রেজাল্ট ফাইলে প্রতিটা এন্ট্রির পাশে তারিখ থাকবে। বটের রিপ্লাইও তারিখ-সময়সহ ধরা হবে।</p>
+  </div>
+
+  <div class="card live">
+    <h2><span class="dot" id="liveDot"></span>লাইভ — এখন কী হচ্ছে</h2>
+    <p class="status" id="liveStatus">কাজ এখনো শুরু হয়নি।</p>
+    <div class="live-grid">
+      <div class="live-box"><div class="k">চলতি সারি</div><div class="v" id="liveRow">—</div></div>
+      <div class="live-box"><div class="k">চলতি ধাপ</div><div class="v" id="liveStep">—</div></div>
+      <div class="live-box"><div class="k">সবশেষে পাঠানো হয়েছে</div><div class="v small" id="liveSent">—</div></div>
+      <div class="live-box"><div class="k">বটের সবশেষ রিপ্লাই</div><div class="v small" id="liveReply">—</div></div>
+    </div>
+    <div class="bar"><div id="liveBar"></div></div>
+    <p class="hint" id="liveProgress">পাঠানো হয়েছে ০টি মেসেজ।</p>
+    <label>লাইভ লগ</label>
+    <pre id="log">এখনো কিছু হয়নি।</pre>
   </div>
 </main>
 
 <script>
 const $ = id => document.getElementById(id);
-const STORAGE_KEY = "telegram-bot-workflow-v2";
-let dataset = null;          // backend থেকে আসা summary (header, preview_rows…)
+const STORAGE_KEY = "telegram-bot-fixed-v3";
+const OLD_STORAGE_KEY = "telegram-bot-workflow-v2";
+const STEP_LABELS = ["১ নম্বর বাটন","২ নম্বর বাটন","৩ নম্বর বাটন","A কলাম","B কলাম","C কলাম","D কলাম"];
+let dataset = null;
 let lastLogId = 0;
 let logLines = [];
-let steps = [
-  { type:"button", text:"", wait:2 },
-  { type:"button", text:"", wait:2 },
-  { type:"excel", column:0, template:"{value}", wait:2 },
-  { type:"excel", column:1, template:"{value}", wait:2 },
-  { type:"excel", column:2, template:"{value}", wait:2 },
-  { type:"excel", column:3, template:"{value}", wait:2 }
-];
 
 function esc(s){return String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));}
-function colLetter(i){ let s=""; i+=1; while(i>0){ const m=(i-1)%26; s=String.fromCharCode(65+m)+s; i=Math.floor((i-1)/26);} return s; }
-function showLog(text){ $("log").textContent = text; }
-function pushLog(text){ logLines.push(text); showLog(logLines.slice(-300).join("\n")); $("log").scrollTop = $("log").scrollHeight; }
+function colLetter(i){ return "ABCD"[i] || String(i+1); }
+function pushLog(text){
+  logLines.push(text);
+  $("log").textContent = logLines.slice(-300).join("\n");
+  $("log").scrollTop = $("log").scrollHeight;
+}
 
 async function api(path, options = {}){
   const headers = Object.assign({}, options.headers || {});
@@ -164,83 +191,62 @@ async function api(path, options = {}){
   return data;
 }
 
+/* ---------- fixed 7 steps ---------- */
+function buildSteps(){
+  const wait = Math.max(0, Number($("wait").value) || 0);
+  return [
+    { type:"button", text:$("btn1").value.trim(), wait },
+    { type:"button", text:$("btn2").value.trim(), wait },
+    { type:"button", text:$("btn3").value.trim(), wait },
+    { type:"excel", column:0, template:"{value}", wait },
+    { type:"excel", column:1, template:"{value}", wait },
+    { type:"excel", column:2, template:"{value}", wait },
+    { type:"excel", column:3, template:"{value}", wait }
+  ];
+}
+function applySteps(steps){
+  if(!Array.isArray(steps)) return;
+  const buttons = steps.filter(s => s && s.type === "button");
+  if(buttons[0]) $("btn1").value = buttons[0].text || "";
+  if(buttons[1]) $("btn2").value = buttons[1].text || "";
+  if(buttons[2]) $("btn3").value = buttons[2].text || "";
+  const w = steps.find(s => s && s.wait !== undefined);
+  if(w) $("wait").value = Number(w.wait) || 0;
+}
+
 /* ---------- auto-save (browser) ---------- */
 function saveSettings(){
   try{
-    localStorage.setItem(STORAGE_KEY, JSON.stringify({ bot:$("bot").value, hasHeader:$("hasHeader").checked, steps }));
-    $("saveInfo").textContent = "সেটিংস auto-save হয়েছে এই ব্রাউজারে — পেজ বন্ধ করে আবার খুললেও বাটনের নাম আর ধাপের ক্রম থেকে যাবে।";
+    localStorage.setItem(STORAGE_KEY, JSON.stringify({
+      bot:$("bot").value, hasHeader:$("hasHeader").checked,
+      btn1:$("btn1").value, btn2:$("btn2").value, btn3:$("btn3").value,
+      wait:$("wait").value
+    }));
+    $("saveInfo").textContent = "বাটনের নাম auto-save হয়েছে এই ব্রাউজারে — পেজ বন্ধ করে আবার খুললেও থেকে যাবে।";
   }catch(e){}
 }
 function loadSettings(){
   try{
     const data = JSON.parse(localStorage.getItem(STORAGE_KEY) || "null");
-    if(!data) return;
-    if(Array.isArray(data.steps) && data.steps.length) steps = data.steps;
-    if(typeof data.bot === "string") $("bot").value = data.bot;
-    if(typeof data.hasHeader === "boolean") $("hasHeader").checked = data.hasHeader;
+    if(data){
+      if(typeof data.bot === "string") $("bot").value = data.bot;
+      if(typeof data.hasHeader === "boolean") $("hasHeader").checked = data.hasHeader;
+      $("btn1").value = data.btn1 || ""; $("btn2").value = data.btn2 || ""; $("btn3").value = data.btn3 || "";
+      if(data.wait !== undefined) $("wait").value = data.wait;
+      return true;
+    }
+    const old = JSON.parse(localStorage.getItem(OLD_STORAGE_KEY) || "null");
+    if(old){
+      if(typeof old.bot === "string") $("bot").value = old.bot;
+      if(typeof old.hasHeader === "boolean") $("hasHeader").checked = old.hasHeader;
+      applySteps(old.steps);
+      saveSettings();
+      return true;
+    }
   }catch(e){}
+  return false;
 }
-
-/* ---------- steps ---------- */
-function columnOptions(selected){
-  const cols = dataset && dataset.columns && dataset.columns.length ? dataset.columns : null;
-  const count = Math.max(8, cols ? cols.length : 0, selected + 1);
-  let out = "";
-  for(let i=0;i<count;i++){
-    const name = cols && cols[i] && cols[i].name ? " — " + cols[i].name : "";
-    out += `<option value="${i}" ${i===selected?"selected":""}>${colLetter(i)} কলাম${esc(name)}</option>`;
-  }
-  return out;
-}
-function render(){
-  $("steps").innerHTML = steps.map((s,i) => `
-  <div class="card ${s.type==="excel"?"excel":""}">
-    <div class="step-head">
-      <span class="step-no">${i+1} নম্বর ধাপ — ${s.type==="button" ? "বাটনের নাম paste করবে" : "Excel থেকে information paste করবে"}</span>
-      <span class="row">
-        <button class="ghost small" data-act="up" data-i="${i}" ${i===0?"disabled":""}>↑</button>
-        <button class="ghost small" data-act="down" data-i="${i}" ${i===steps.length-1?"disabled":""}>↓</button>
-        <button class="danger small" data-act="del" data-i="${i}">মুছে ফেলো</button>
-      </span>
-    </div>
-    ${s.type==="button" ? `
-      <label>বাটনের নাম হুবহু লেখো — এই নামটাই বটে paste করে পাঠাবে, ক্লিক লাগবে না</label>
-      <input type="text" data-field="text" data-i="${i}" value="${esc(s.text)}" placeholder="বাটনের নাম">
-    ` : `
-      <div class="grid">
-        <div>
-          <label>Excel-এর কোন কলাম থেকে details নেবে?</label>
-          <select data-field="column" data-i="${i}">${columnOptions(Number(s.column)||0)}</select>
-        </div>
-        <div>
-          <label>কীভাবে পাঠাবে? {value} মানে ওই কলামের মান</label>
-          <input type="text" data-field="template" data-i="${i}" value="${esc(s.template)}" placeholder="{value}">
-        </div>
-      </div>
-      <p class="hint">চলতি সারির ওই কলামের details-ই বসবে।</p>
-    `}
-    <div style="height:10px"></div>
-    <label>পাঠানোর পর কত সেকেন্ড অপেক্ষা করবে?</label>
-    <input type="number" min="0" step="1" data-field="wait" data-i="${i}" value="${esc(s.wait)}">
-  </div>`).join("");
-}
-$("steps").addEventListener("input", e => {
-  const i = Number(e.target.dataset.i), f = e.target.dataset.field;
-  if(!f || Number.isNaN(i)) return;
-  steps[i][f] = (f === "column" || f === "wait") ? Number(e.target.value) : e.target.value;
-  saveSettings();
-});
-$("steps").addEventListener("click", e => {
-  const act = e.target.dataset.act, i = Number(e.target.dataset.i);
-  if(!act) return;
-  if(act === "del") steps.splice(i,1);
-  if(act === "up" && i > 0) [steps[i-1],steps[i]] = [steps[i],steps[i-1]];
-  if(act === "down" && i < steps.length-1) [steps[i+1],steps[i]] = [steps[i],steps[i+1]];
-  saveSettings(); render();
-});
-$("addButton").addEventListener("click", () => { steps.push({type:"button",text:"",wait:2}); saveSettings(); render(); });
-$("addExcel").addEventListener("click", () => { steps.push({type:"excel",column:0,template:"{value}",wait:2}); saveSettings(); render(); });
-$("bot").addEventListener("input", saveSettings);
+["bot","btn1","btn2","btn3","wait"].forEach(id => $(id).addEventListener("input", saveSettings));
 $("hasHeader").addEventListener("change", saveSettings);
 
 /* ---------- dataset preview ---------- */
@@ -251,10 +257,10 @@ function showDataset(){
     return;
   }
   $("fileInfo").textContent = `ফাইল: ${dataset.filename} — ডেটার ${dataset.total_rows}টি সারি, আপলোড: ${dataset.uploaded_at || ""}`;
-  const width = dataset.width || 0;
+  const width = Math.min(dataset.width || 0, 4);
   const th = Array.from({length:width},(_,i)=>{
     const name = dataset.columns && dataset.columns[i] ? dataset.columns[i].name : "";
-    return `<th>${colLetter(i)}${name ? " — " + esc(name) : ""}</th>`;
+    return `<th>${colLetter(i)} কলাম${name ? " — " + esc(name) : ""}</th>`;
   }).join("");
   const body = (dataset.preview_rows || []).slice(0,3).map(r =>
     "<tr>" + Array.from({length:width},(_,i)=>`<td>${esc(r[i] ?? "")}</td>`).join("") + "</tr>").join("");
@@ -270,94 +276,25 @@ $("file").addEventListener("change", async e => {
     $("fileInfo").textContent = "ফাইল আপলোড হচ্ছে…";
     const data = await api("/api/upload", { method:"POST", body:form });
     dataset = data.dataset;
-    showDataset(); render();
+    showDataset();
     pushLog(`ফাইল আপলোড হয়েছে: ${dataset.filename}, ডেটার ${dataset.total_rows}টি সারি।`);
   }catch(err){ $("fileInfo").textContent = err.message; }
   e.target.value = "";
 });
 
-/* ---------- simulate ---------- */
-$("simulate").addEventListener("click", async () => {
-  const warnings = [];
-  if(!$("bot").value.trim()) warnings.push("বটের username দেওয়া হয়নি।");
-  steps.forEach((s,i) => {
-    if(s.type === "button" && !String(s.text||"").trim()) warnings.push(`${i+1} নম্বর ধাপে বাটনের নাম ফাঁকা আছে।`);
-    if(s.type === "excel" && !(s.template||"").includes("{value}")) warnings.push(`${i+1} নম্বর ধাপে {value} নেই।`);
-  });
-  const rows = dataset ? (dataset.preview_rows || []) : [];
-  const totalRows = dataset ? dataset.total_rows : 0;
-  const waitPerRow = steps.reduce((sum,s) => sum + (Number(s.wait)||0), 0);
-  const lines = [`বট: ${$("bot").value.trim() || "(বটের নাম দেওয়া হয়নি)"}`];
-  if(warnings.length) lines.push("", "আগে ঠিক করো:", ...warnings.map(w => "⚠ " + w));
-  lines.push("", totalRows
-    ? `Excel-এ ডেটার ${totalRows}টি সারি আছে। প্রতি সারিতে ${steps.length}টি মেসেজ যাবে, মোট ${totalRows * steps.length}টি মেসেজ। শুধু অপেক্ষার সময়ই প্রতি সারিতে ${waitPerRow} সেকেন্ড, সব সারিতে প্রায় ${Math.round(totalRows * waitPerRow / 60)} মিনিট।`
-    : "Excel ফাইল আপলোড করা হয়নি, তাই মানের জায়গায় নমুনা দেখানো হচ্ছে:");
-  const shown = rows.length ? rows.slice(0,2) : [[]];
-  shown.forEach((row,r) => {
-    lines.push("", rows.length ? `— ${r+1} নম্বর সারি —` : "— নমুনা সারি —");
-    steps.forEach((s,i) => {
-      if(s.type === "button"){
-        lines.push(`${i+1}. বাটনের নাম paste করে পাঠাবে: ${String(s.text||"").trim() || "(বাটনের নাম দেওয়া হয়নি)"}`);
-      } else {
-        const col = Number(s.column)||0;
-        const value = row[col] !== undefined && row[col] !== "" ? row[col] : `(${colLetter(col)} কলামের মান)`;
-        lines.push(`${i+1}. Excel-এর ${colLetter(col)} কলাম থেকে paste করে পাঠাবে: ${(s.template || "{value}").replaceAll("{value}", value)}`);
-      }
-      if(Number(s.wait) > 0) lines.push(`   তারপর ${s.wait} সেকেন্ড অপেক্ষা করবে।`);
-    });
-  });
-  if(totalRows > 2) lines.push("", `এরপর বাকি ${totalRows - 2}টি সারির জন্যও একই ক্রম চলবে।`);
-  try{
-    const v = await api("/api/validate", { method:"POST", json:{ bot:$("bot").value.trim(), steps, has_header:$("hasHeader").checked } });
-    if(v.errors.length) lines.push("", "Backend বলছে:", ...v.errors.map(x => "⚠ " + x));
-    if(v.warnings.length) lines.push("", ...v.warnings.map(x => "ℹ " + x));
-  }catch(err){ lines.push("", "Backend যাচাই করা যায়নি: " + err.message); }
-  showLog(lines.join("\n"));
-});
-
-/* ---------- settings export / import / backend save ---------- */
-$("exportBtn").addEventListener("click", () => {
-  const data = { bot:$("bot").value.trim(), hasHeader:$("hasHeader").checked, steps };
-  const a = document.createElement("a");
-  a.href = URL.createObjectURL(new Blob([JSON.stringify(data,null,2)], {type:"application/json"}));
-  a.download = "telegram-bot-workflow.json";
-  a.click();
-  URL.revokeObjectURL(a.href);
-});
-$("importBtn").addEventListener("click", () => $("importFile").click());
-$("importFile").addEventListener("change", async e => {
-  const file = e.target.files[0];
-  if(!file) return;
-  try{
-    const data = JSON.parse(await file.text());
-    if(!Array.isArray(data.steps)) throw new Error("এই ফাইলে ধাপের সেটিংস নেই।");
-    steps = data.steps;
-    if(typeof data.bot === "string") $("bot").value = data.bot;
-    if(typeof data.hasHeader === "boolean") $("hasHeader").checked = data.hasHeader;
-    saveSettings(); render();
-    pushLog("সেটিংস ফিরিয়ে আনা হয়েছে।");
-  }catch(err){ pushLog("সেটিংস ফিরিয়ে আনা যায়নি: " + err.message); }
-  e.target.value = "";
-});
+/* ---------- config save ---------- */
 async function saveConfigToBackend(){
   const data = await api("/api/config", { method:"POST", json:{
     api_id: $("apiId").value ? Number($("apiId").value) : null,
     api_hash: $("apiHash").value.trim(),
     phone: $("phone").value.trim(),
     bot: $("bot").value.trim(),
-    steps,
+    steps: buildSteps(),
     has_header: $("hasHeader").checked
   }});
   if(data.config.api_hash_set) $("apiHashHint").textContent = "API hash backend-এ সেভ আছে — আবার দেওয়ার দরকার নেই, বদলাতে চাইলেই শুধু নতুনটা লেখো।";
   return data;
 }
-$("saveConfig").addEventListener("click", async () => {
-  try{
-    const data = await saveConfigToBackend();
-    $("apiHash").value = "";
-    pushLog("সেটিংস backend-এ সেভ হয়েছে।" + (data.errors.length ? " তবে: " + data.errors.join(" ") : ""));
-  }catch(err){ pushLog(err.message); }
-});
 
 /* ---------- Telegram login ---------- */
 function telegramStateText(state, masked){
@@ -404,16 +341,33 @@ $("logout").addEventListener("click", async () => {
 });
 
 /* ---------- run / stop / results ---------- */
+function validateBeforeRun(){
+  const problems = [];
+  if(!$("bot").value.trim()) problems.push("বটের username দেওয়া হয়নি।");
+  if(!$("btn1").value.trim()) problems.push("১ নম্বর বাটনের নাম ফাঁকা আছে।");
+  if(!$("btn2").value.trim()) problems.push("২ নম্বর বাটনের নাম ফাঁকা আছে।");
+  if(!$("btn3").value.trim()) problems.push("৩ নম্বর বাটনের নাম ফাঁকা আছে।");
+  if(!dataset || !dataset.filename || !dataset.total_rows) problems.push("আগে Excel/CSV ফাইল আপলোড করো।");
+  return problems;
+}
 $("runBtn").addEventListener("click", async () => {
+  const problems = validateBeforeRun();
+  if(problems.length){
+    $("runWarn").textContent = "⚠ " + problems.join(" ");
+    pushLog("কাজ শুরু করা যায়নি: " + problems.join(" "));
+    return;
+  }
+  $("runWarn").textContent = "";
   try{
+    saveSettings();
     await saveConfigToBackend();
     $("apiHash").value = "";
     const data = await api("/api/run", { method:"POST", json:{
-      bot: $("bot").value.trim(), steps, has_header: $("hasHeader").checked, reply_wait: 5
+      bot: $("bot").value.trim(), steps: buildSteps(), has_header: $("hasHeader").checked, reply_wait: 5
     }});
     pushLog(data.message);
-    refreshStatus();
-  }catch(err){ pushLog(err.message); }
+    refreshStatus(); pollLogs();
+  }catch(err){ $("runWarn").textContent = "⚠ " + err.message; pushLog(err.message); }
 });
 $("stopBtn").addEventListener("click", async () => {
   try{ pushLog((await api("/api/run/stop", { method:"POST", json:{} })).message); }
@@ -421,8 +375,7 @@ $("stopBtn").addEventListener("click", async () => {
 });
 async function downloadResults(format){
   try{
-    const headers = {};
-      const res = await fetch("/api/results/download?format=" + format, { headers });
+    const res = await fetch("/api/results/download?format=" + format);
     if(!res.ok) throw new Error("রেজাল্ট ডাউনলোড করা যায়নি।");
     const blob = await res.blob();
     const a = document.createElement("a");
@@ -440,7 +393,39 @@ $("clearResults").addEventListener("click", async () => {
   catch(err){ pushLog(err.message); }
 });
 
-/* ---------- status polling ---------- */
+/* ---------- live status polling ---------- */
+function renderLive(s){
+  const run = s.run || {};
+  const running = !!run.running;
+  $("liveDot").className = "dot" + (running ? " on" : "");
+  $("runBtn").disabled = running;
+  $("stopBtn").disabled = !running;
+  const totalRows = run.total_rows || (dataset ? dataset.total_rows : 0) || 0;
+  const totalMessages = run.total_messages || (totalRows ? totalRows * 7 : 0);
+  const sent = run.sent || 0;
+  if(running){
+    $("liveStatus").textContent = "▶ কাজ চলছে…";
+  }else if(run.finished_at){
+    $("liveStatus").textContent = `কাজ শেষ (${run.finished_at})।` + (run.error ? " সমস্যা: " + run.error : "");
+  }else{
+    $("liveStatus").textContent = "কাজ এখনো শুরু হয়নি।";
+  }
+  $("liveRow").textContent = totalRows
+    ? `${run.current_row || (running ? "…" : "—")} / ${totalRows} নম্বর সারি`
+    : "—";
+  const stepLabel = run.current_step_label
+    || (run.current_step ? STEP_LABELS[run.current_step - 1] || (run.current_step + " নম্বর ধাপ") : "");
+  $("liveStep").textContent = running && stepLabel ? stepLabel : (running ? "শুরু হচ্ছে…" : "—");
+  $("liveSent").textContent = run.last_sent || "—";
+  $("liveReply").textContent = run.last_reply
+    ? run.last_reply + (run.last_reply_time ? `  (${run.last_reply_time})` : "")
+    : "—";
+  const pct = totalMessages ? Math.min(100, Math.round(sent * 100 / totalMessages)) : 0;
+  $("liveBar").style.width = pct + "%";
+  $("liveProgress").textContent = totalMessages
+    ? `পাঠানো হয়েছে ${sent} / ${totalMessages}টি মেসেজ (${pct}%)। রেজাল্টে আছে ${s.results_count}টি এন্ট্রি।`
+    : `পাঠানো হয়েছে ${sent}টি মেসেজ। রেজাল্টে আছে ${s.results_count}টি এন্ট্রি।`;
+}
 async function refreshStatus(){
   try{
     const s = await api("/api/status");
@@ -448,13 +433,8 @@ async function refreshStatus(){
       $("telegramStatus").textContent = telegramStateText(s.telegram.state, s.telegram.phone_masked)
         + (s.telegram.error ? " (" + s.telegram.error + ")" : "");
     }
-    if(s.run){
-      $("runStatus").textContent = s.run.running
-        ? `কাজ চলছে — সারি ${s.run.current_row || "-"} / ${s.run.total_rows}, পাঠানো হয়েছে ${s.run.sent}টি মেসেজ। রেজাল্টে আছে ${s.results_count}টি এন্ট্রি।`
-        : (s.run.finished_at ? `কাজ শেষ (${s.run.finished_at}) — পাঠানো হয়েছে ${s.run.sent}টি মেসেজ। রেজাল্টে আছে ${s.results_count}টি এন্ট্রি।` : `রেজাল্টে আছে ${s.results_count}টি এন্ট্রি।`);
-      $("runBtn").disabled = !!s.run.running;
-      $("stopBtn").disabled = !s.run.running;
-    }
+    if(s.dataset && s.dataset.filename) { dataset = s.dataset; showDataset(); }
+    renderLive(s);
   }catch(err){ /* backend বন্ধ থাকলে চুপচাপ আবার চেষ্টা হবে */ }
 }
 async function pollLogs(){
@@ -467,30 +447,28 @@ async function pollLogs(){
   }catch(err){}
 }
 async function init(){
-  loadSettings();
-  render();
+  const hadLocal = loadSettings();
   await refreshStatus();
   try{
     const cfg = await api("/api/config");
     if(cfg.api_id) $("apiId").value = cfg.api_id;
     if(cfg.phone) $("phone").value = cfg.phone;
     if(cfg.api_hash_set) $("apiHashHint").textContent = "API hash backend-এ সেভ আছে — আবার দেওয়ার দরকার নেই, বদলাতে চাইলেই শুধু নতুনটা লেখো।";
-    // backend-এ সেভ করা ধাপ থাকলে সেটাই আসল; ব্রাউজারের auto-save থাকলে সেটা আগে load হয়েছে
-    if(!localStorage.getItem(STORAGE_KEY) && Array.isArray(cfg.steps) && cfg.steps.length){
-      steps = cfg.steps;
+    if(!hadLocal && Array.isArray(cfg.steps) && cfg.steps.length){
+      applySteps(cfg.steps);
       if(cfg.bot) $("bot").value = cfg.bot;
       if(typeof cfg.has_header === "boolean") $("hasHeader").checked = cfg.has_header;
-      render();
+      saveSettings();
     }
     const ds = await api("/api/dataset");
     dataset = ds.dataset;
-    showDataset(); render();
+    showDataset();
   }catch(err){ pushLog(err.message); }
   pollLogs();
 }
 init();
-setInterval(refreshStatus, 3000);
-setInterval(pollLogs, 2000);
+setInterval(refreshStatus, 1000);
+setInterval(pollLogs, 1000);
 </script>
 </body>
 </html>

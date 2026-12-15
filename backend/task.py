@@ -141,7 +141,13 @@ run_state: dict[str, Any] = {
     "finished_at": None,
     "current_row": None,
     "total_rows": 0,
+    "current_step": None,
+    "current_step_label": "",
+    "total_messages": 0,
     "sent": 0,
+    "last_sent": "",
+    "last_reply": "",
+    "last_reply_time": "",
     "error": "",
 }
 run_task: asyncio.Task | None = None
@@ -600,7 +606,13 @@ async def run_workflow(bot: str, steps: list[dict[str, Any]], has_header: bool, 
             "finished_at": None,
             "current_row": None,
             "total_rows": len(rows),
+            "current_step": None,
+            "current_step_label": "",
+            "total_messages": len(rows) * len(steps),
             "sent": 0,
+            "last_sent": "",
+            "last_reply": "",
+            "last_reply_time": "",
             "error": "",
         }
     )
@@ -625,6 +637,8 @@ async def run_workflow(bot: str, steps: list[dict[str, Any]], has_header: bool, 
             }
             results.append(entry)
             save_results()
+            run_state["last_reply"] = text
+            run_state["last_reply_time"] = entry["time"]
             add_log(f"বটের রিপ্লাই: {text[:300]}")
 
         handler = on_reply
@@ -640,6 +654,12 @@ async def run_workflow(bot: str, steps: list[dict[str, Any]], has_header: bool, 
                 if stop_requested:
                     break
                 run_context.update({"row": row_index, "step": step_index})
+                if step["type"] == "button":
+                    step_label = f"{step_index} নম্বর বাটন"
+                else:
+                    step_label = f"{col_letter(int(step.get('column', 0)))} কলাম"
+                run_state["current_step"] = step_index
+                run_state["current_step_label"] = step_label
                 if step["type"] == "button":
                     message = str(step.get("text", "")).strip()
                 else:
@@ -661,6 +681,7 @@ async def run_workflow(bot: str, steps: list[dict[str, Any]], has_header: bool, 
                 if stop_requested:
                     break
                 run_state["sent"] += 1
+                run_state["last_sent"] = message
                 results.append(
                     {
                         "time": now_text(),
@@ -688,7 +709,7 @@ async def run_workflow(bot: str, steps: list[dict[str, Any]], has_header: bool, 
                 client.remove_event_handler(handler)
             except Exception:
                 pass
-        run_state.update({"running": False, "finished_at": now_text(), "current_row": None})
+        run_state.update({"running": False, "finished_at": now_text(), "current_row": None, "current_step": None, "current_step_label": ""})
         run_context.update({"row": None, "step": None})
 
 
