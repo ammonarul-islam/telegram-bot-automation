@@ -336,7 +336,7 @@ def clear_resume() -> None:
 # Restore a paused position from before a backend restart.
 if resume_state:
     _rows = dataset.get("rows", [])
-    _data = _rows[1:] if dataset.get("has_header", True) and _rows else _rows
+    _data = _rows[1:] if False and _rows else _rows
     run_state["total_rows"] = len(_data)
     run_state["sent"] = int(resume_state.get("sent", 0) or 0)
     sync_resume_status()
@@ -505,13 +505,13 @@ def public_config() -> dict[str, Any]:
         "phone_masked": mask_phone(config.get("phone", "")),
         "bot": config.get("bot", ""),
         "steps": config.get("steps", []),
-        "has_header": config.get("has_header", True),
+        "has_header": False,
     }
 
 
 def dataset_summary() -> dict[str, Any]:
     rows = dataset.get("rows", [])
-    has_header = dataset.get("has_header", True)
+    has_header = False
     header = rows[0] if has_header and rows else []
     data_rows = rows[1:] if has_header else rows
     width = max((len(r) for r in rows), default=0)
@@ -530,9 +530,9 @@ def dataset_summary() -> dict[str, Any]:
     }
 
 
-def data_rows_for(has_header: bool) -> list[list[Any]]:
-    rows = dataset.get("rows", [])
-    return rows[1:] if has_header and rows else rows
+def data_rows_for(has_header: bool = False) -> list[list[Any]]:
+    # Data always starts from the first row (no header row).
+    return dataset.get("rows", [])
 
 
 # --------------------------------------------------------------------------- #
@@ -737,7 +737,7 @@ def save_config_endpoint(payload: dict[str, Any]) -> dict[str, Any]:
         config["phone"] = phone
     config["bot"] = payload_str(payload, "bot").strip()
     config["steps"] = normalize_steps(payload.get("steps"))
-    config["has_header"] = payload_bool(payload, "has_header", True)
+    config["has_header"] = False
     save_config()
     errors, warnings = validate_workflow(config["bot"], config["steps"])
     return {"ok": True, "config": public_config(), "errors": errors, "warnings": warnings}
@@ -746,7 +746,7 @@ def save_config_endpoint(payload: dict[str, Any]) -> dict[str, Any]:
 def validate_endpoint(payload: dict[str, Any]) -> dict[str, Any]:
     steps = normalize_steps(payload.get("steps"))
     errors, warnings = validate_workflow(payload_str(payload, "bot"), steps)
-    rows = data_rows_for(payload_bool(payload, "has_header", True))
+    rows = data_rows_for(False)
     wait_per_row = sum(float(s.get("wait", 0)) for s in steps)
     return {
         "ok": not errors,
@@ -938,7 +938,8 @@ def parse_xlsx(raw: bytes) -> list[list[Any]]:
     return rows
 
 
-def upload(name: str, raw: bytes, has_header: bool) -> dict[str, Any]:
+def upload(name: str, raw: bytes, has_header: bool = False) -> dict[str, Any]:
+    has_header = False  # data always starts from the first row
     global dataset
     name = name or "upload"
     lower = name.lower()
@@ -1484,7 +1485,7 @@ async def start_run(payload: dict[str, Any]) -> dict[str, Any]:
     if run_state["running"]:
         raise ApiError(status_code=400, detail="A run is already active.")
     bot = payload_str(payload, "bot").strip()
-    has_header = payload_bool(payload, "has_header", True)
+    has_header = False
     reply_wait = payload.get("reply_wait", 5)
     if not isinstance(reply_wait, (int, float)) or isinstance(reply_wait, bool):
         reply_wait = 5
@@ -1616,7 +1617,7 @@ def parse_upload_form(body: bytes, content_type: str) -> tuple[str, bytes, bool]
     boundary = (match.group(1) or match.group(2)).strip().encode()
     filename = ""
     raw_file: bytes | None = None
-    has_header = True
+    has_header = False
     for part in body.split(b"--" + boundary):
         if part in (b"", b"--", b"--\r\n", b"\r\n"):
             continue

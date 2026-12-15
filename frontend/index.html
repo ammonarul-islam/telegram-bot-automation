@@ -139,7 +139,6 @@
     <label for="file">Excel (.xlsx) / CSV file</label>
     <input type="file" id="file" accept=".xlsx,.csv">
     <div style="height:10px"></div>
-    <label class="toggle"><input type="checkbox" id="hasHeader" checked> First row is the header, data starts from the second row</label>
     <p class="hint" id="fileInfo">Upload a file to see columns A, B, C, D.</p>
     <div id="preview"></div>
     <button class="delete-file" id="deleteFile" style="display:none">🗑 Delete file</button>
@@ -274,7 +273,7 @@ function applySteps(steps){
 function saveSettings(){
   try{
     localStorage.setItem(STORAGE_KEY, JSON.stringify({
-      bot:$("bot").value, hasHeader:$("hasHeader").checked,
+      bot:$("bot").value, 
       btn1:$("btn1").value, btn2:$("btn2").value, btn3:$("btn3").value,
       wait:$("wait").value
     }));
@@ -286,7 +285,6 @@ function loadSettings(){
     const data = JSON.parse(localStorage.getItem(STORAGE_KEY) || "null");
     if(data){
       if(typeof data.bot === "string") $("bot").value = data.bot;
-      if(typeof data.hasHeader === "boolean") $("hasHeader").checked = data.hasHeader;
       $("btn1").value = data.btn1 || ""; $("btn2").value = data.btn2 || ""; $("btn3").value = data.btn3 || "";
       if(data.wait !== undefined) $("wait").value = data.wait;
       return true;
@@ -294,7 +292,6 @@ function loadSettings(){
     const old = JSON.parse(localStorage.getItem(OLD_STORAGE_KEY) || "null");
     if(old){
       if(typeof old.bot === "string") $("bot").value = old.bot;
-      if(typeof old.hasHeader === "boolean") $("hasHeader").checked = old.hasHeader;
       applySteps(old.steps);
       saveSettings();
       return true;
@@ -303,7 +300,6 @@ function loadSettings(){
   return false;
 }
 ["bot","btn1","btn2","btn3","wait"].forEach(id => $(id).addEventListener("input", saveSettings));
-$("hasHeader").addEventListener("change", saveSettings);
 
 /* ---------- dataset preview ---------- */
 function showDataset(){
@@ -330,7 +326,7 @@ $("file").addEventListener("change", async e => {
   if(!file) return;
   const form = new FormData();
   form.append("file", file);
-  form.append("has_header", $("hasHeader").checked ? "true" : "false");
+  form.append("has_header", "false");
   try{
     $("fileInfo").textContent = "Uploading file…";
     const data = await api("/api/upload", { method:"POST", body:form });
@@ -360,7 +356,7 @@ async function saveConfigToBackend(){
     phone: $("phone").value.trim(),
     bot: $("bot").value.trim(),
     steps: buildSteps(),
-    has_header: $("hasHeader").checked
+    has_header: false
   }});
   if(data.config.api_hash_set) $("apiHashHint").textContent = "API hash is saved in the backend — only type a new one to change it.";
   return data;
@@ -460,7 +456,7 @@ $("runBtn").addEventListener("click", async () => {
     await saveConfigToBackend();
     $("apiHash").value = "";
     const data = await api("/api/run", { method:"POST", json:{
-      bot: $("bot").value.trim(), steps: buildSteps(), has_header: $("hasHeader").checked, reply_wait: 5
+      bot: $("bot").value.trim(), steps: buildSteps(), has_header: false, reply_wait: 5
     }});
     pushLog(data.message);
     refreshStatus(); pollLogs();
@@ -581,7 +577,6 @@ async function init(){
     if(!hadLocal && Array.isArray(cfg.steps) && cfg.steps.length){
       applySteps(cfg.steps);
       if(cfg.bot) $("bot").value = cfg.bot;
-      if(typeof cfg.has_header === "boolean") $("hasHeader").checked = cfg.has_header;
       saveSettings();
     }
     const ds = await api("/api/dataset");
