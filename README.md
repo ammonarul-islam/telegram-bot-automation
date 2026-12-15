@@ -48,6 +48,8 @@ cd ~/telegram-bot-automation && python3 backend/task.py
 
 কোনো `.env` বদলাতে হবে না, কোনো পাসওয়ার্ড নেই — ওয়েবসাইট খুললেই সরাসরি Telegram login-এর পেজ আসবে। Backend শুধু Python-এর নিজের library, Telethon আর openpyxl ব্যবহার করে।
 
+**Multiple accounts:** profile card-এর উপরে ডানদিকে **⇄ Switch** button — ওখান থেকে ৩-৪টা (সর্বোচ্চ ১০টা) Telegram account login করে switch করা যাবে। প্রতিটা account-এর session backend-এর `data/` folder-এই থাকে, GitHub-এ যায় না। কাজ চলার সময় switch করা যাবে না — আগে Stop করতে হবে।
+
 প্রথমবার project-টা ফোনে না থাকলে একবার clone করে নাও:
 
 ```bash

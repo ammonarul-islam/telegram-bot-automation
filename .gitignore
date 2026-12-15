@@ -5,6 +5,8 @@ data/
 *.session-journal
 config.json
 dataset.json
+accounts.json
+sessions/
 results.json
 
 # Python

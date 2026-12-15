@@ -68,6 +68,23 @@
   .profile-name{font-size:23px;font-weight:800;line-height:1.25;word-break:break-word}
   .profile-sub{color:#94a3b8;font-size:14px;margin-top:2px;word-break:break-word}
   .logged-in{color:#4ade80;font-size:14px;font-weight:700;margin-top:4px}
+  .profile-banner{position:relative}
+  .switch-btn{position:absolute;top:10px;right:10px;background:rgba(15,23,42,.75);border:1px solid rgba(255,255,255,.45);color:#fff;padding:8px 14px;min-height:40px;border-radius:999px;font-size:14px}
+  .modal-bg{display:none;position:fixed;inset:0;background:rgba(2,6,23,.72);z-index:50;align-items:flex-start;justify-content:center;padding:24px 14px}
+  .modal-bg.show{display:flex}
+  .modal{background:#1e293b;border:1px solid #475569;border-radius:16px;width:100%;max-width:520px;max-height:86vh;overflow:auto;padding:16px}
+  .modal-head{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:12px}
+  .modal-head h2{margin:0}
+  .account-item{display:flex;gap:12px;align-items:center;width:100%;text-align:left;background:#0f172a;border:1px solid #334155;border-radius:14px;padding:12px;margin-bottom:10px;color:#e2e8f0}
+  .account-item.active{border-color:#16a34a}
+  .account-avatar{width:52px;height:52px;border-radius:50%;background:linear-gradient(135deg,#2563eb,#16a34a);display:flex;align-items:center;justify-content:center;font-size:22px;font-weight:800;color:#fff;flex:0 0 auto;overflow:hidden}
+  .account-avatar img{width:100%;height:100%;object-fit:cover}
+  .account-info{flex:1 1 auto;min-width:0}
+  .account-name{font-size:17px;font-weight:800;word-break:break-word}
+  .account-sub{color:#94a3b8;font-size:13px;word-break:break-word}
+  .active-badge{color:#4ade80;font-size:13px;font-weight:800;white-space:nowrap}
+  .account-logout{background:transparent;border:1px solid #dc2626;color:#fca5a5;padding:8px 10px;min-height:40px;font-size:13px;flex:0 0 auto}
+  .add-account{width:100%;margin-top:4px}
 </style>
 </head>
 <body>
@@ -75,7 +92,9 @@
   <h1>Telegram Bot Automation</h1>
 
   <div class="card profile" id="profileCard" style="display:none">
-    <div class="profile-banner"></div>
+    <div class="profile-banner">
+      <button class="switch-btn" id="switchBtn">⇄ Switch</button>
+    </div>
     <div class="profile-body">
       <div class="profile-row">
         <div class="avatar-wrap">
@@ -93,7 +112,7 @@
   </div>
 
   <div class="card" id="loginCard" style="display:none">
-    <h2>1. Telegram Login (one time)</h2>
+    <h2 id="loginHeading">1. Telegram Login</h2>
     <p class="status" id="telegramStatus">Checking status…</p>
     <div class="grid">
       <div>
@@ -112,7 +131,8 @@
     <div style="height:10px"></div>
     <div class="row">
       <button id="sendCode">Send OTP</button>
-      <button class="ghost" id="logout">Logout / Change account</button>
+      <button class="ghost" id="cancelAdd" style="display:none">Cancel</button>
+      <button class="ghost" id="switchBtnLogin" style="display:none">⇄ Switch account</button>
     </div>
     <div style="height:14px"></div>
     <div class="grid">
@@ -202,12 +222,28 @@
   </div>
 </main>
 
+<div class="modal-bg" id="switcherModal">
+  <div class="modal">
+    <div class="modal-head">
+      <h2>Switch account</h2>
+      <button class="ghost" id="closeSwitcher">Close</button>
+    </div>
+    <p class="hint warn" id="switcherWarn" style="display:none">A run is active — stop it first, then switch accounts.</p>
+    <div id="accountList"></div>
+    <button class="green add-account" id="addAccountBtn">＋ Add account</button>
+  </div>
+</div>
+
 <script>
 const $ = id => document.getElementById(id);
 const STORAGE_KEY = "telegram-bot-fixed-v3";
 const OLD_STORAGE_KEY = "telegram-bot-workflow-v2";
 const STEP_LABELS = ["Button 1","Button 2","Button 3","Column A","Column B","Column C","Column D"];
 let dataset = null;
+let accounts = [];
+let activeAccountId = null;
+let addMode = false;
+let reloginAccountId = null;
 let runActive = false;
 let lastLogId = 0;
 let logLines = [];
@@ -351,9 +387,6 @@ $("deleteFile").addEventListener("click", async () => {
 /* ---------- config save ---------- */
 async function saveConfigToBackend(){
   const data = await api("/api/config", { method:"POST", json:{
-    api_id: $("apiId").value ? Number($("apiId").value) : null,
-    api_hash: $("apiHash").value.trim(),
-    phone: $("phone").value.trim(),
     bot: $("bot").value.trim(),
     steps: buildSteps(),
     has_header: false
@@ -377,9 +410,11 @@ $("sendCode").addEventListener("click", async () => {
   try{
     $("loginInfo").textContent = "Sending OTP…";
     const data = await api("/api/telegram/send-code", { method:"POST", json:{
-      api_id: Number($("apiId").value),
+      api_id: $("apiId").value ? Number($("apiId").value) : null,
       api_hash: $("apiHash").value.trim(),
-      phone: $("phone").value.trim()
+      phone: $("phone").value.trim(),
+      add_account: addMode,
+      account_id: reloginAccountId || ""
     }});
     $("apiHash").value = "";
     $("loginInfo").textContent = data.message;
@@ -394,15 +429,25 @@ $("verify").addEventListener("click", async () => {
     }});
     $("otp").value = ""; $("twoFa").value = "";
     $("loginInfo").textContent = data.message;
+    if(data.ok){ addMode = false; reloginAccountId = null; avatarKey = ""; }
     refreshStatus();
   }catch(err){ $("loginInfo").textContent = err.message; }
 });
 let avatarKey = "";
 function renderTelegram(t){
+  accounts = (t && t.accounts) || [];
+  activeAccountId = (t && t.active_account_id) || null;
   const loggedIn = t && t.state === "authorized";
   $("profileCard").style.display = loggedIn ? "" : "none";
-  $("loginCard").style.display = loggedIn ? "none" : "";
-  if(!loggedIn){ avatarKey = ""; return; }
+  $("loginCard").style.display = (!loggedIn || addMode) ? "" : "none";
+  $("cancelAdd").style.display = addMode ? "" : "none";
+  $("switchBtnLogin").style.display = (!loggedIn && accounts.length) ? "" : "none";
+  $("loginHeading").textContent = addMode ? "Add Telegram account"
+    : reloginAccountId ? "Login again"
+    : "1. Telegram Login";
+  $("switchBtn").disabled = runActive;
+  if($("switcherModal").classList.contains("show")) renderAccountList();
+  if(!loggedIn){ if(!addMode) avatarKey = ""; return; }
   const account = t.account || {};
   const name = t.name || account.name || "";
   const username = t.username || account.username || "";
@@ -410,7 +455,7 @@ function renderTelegram(t){
   $("profileName").textContent = name || masked || "Telegram account";
   $("profileSub").textContent = [username ? "@" + username : "", name ? masked : ""].filter(Boolean).join("  •  ");
   $("profileLetter").textContent = (name || username || "T").trim().charAt(0).toUpperCase() || "T";
-  const key = name + "|" + username + "|" + masked;
+  const key = (activeAccountId || "") + "|" + name + "|" + username + "|" + masked;
   if(key !== avatarKey){
     avatarKey = key;
     const img = $("profileAvatar");
@@ -421,8 +466,93 @@ function renderTelegram(t){
     img.src = API_BASE + "/api/telegram/avatar?v=" + encodeURIComponent(key);
   }
 }
+let accountListKey = "";
+function renderAccountList(){
+  const key = JSON.stringify(accounts) + "|" + runActive;
+  if(key === accountListKey && $("accountList").innerHTML) return;
+  accountListKey = key;
+  $("switcherWarn").style.display = runActive ? "" : "none";
+  $("addAccountBtn").disabled = runActive;
+  $("accountList").innerHTML = accounts.map(a => {
+    const name = a.name || a.phone_masked || "Telegram account";
+    const sub = [a.username ? "@" + a.username : "", a.name ? a.phone_masked : "",
+                 a.needs_login ? "needs login" : ""].filter(Boolean).join("  •  ");
+    const letter = esc((a.name || a.username || "T").trim().charAt(0).toUpperCase() || "T");
+    return `<div class="account-item ${a.active ? "active" : ""}">
+      <div class="account-avatar">${letter}</div>
+      <div class="account-info">
+        <div class="account-name">${esc(name)}</div>
+        <div class="account-sub">${esc(sub)}</div>
+      </div>
+      ${a.active ? '<span class="active-badge">✓ Active</span>'
+                 : `<button class="ghost" data-switch="${esc(a.id)}" ${runActive ? "disabled" : ""}>Switch</button>`}
+      <button class="account-logout" data-logout="${esc(a.id)}" ${runActive ? "disabled" : ""}>Logout</button>
+    </div>`;
+  }).join("") || '<p class="hint">No accounts yet.</p>';
+  document.querySelectorAll("[data-switch]").forEach(btn =>
+    btn.addEventListener("click", () => switchToAccount(btn.dataset.switch)));
+  document.querySelectorAll("[data-logout]").forEach(btn =>
+    btn.addEventListener("click", () => logoutAccount(btn.dataset.logout)));
+}
+function openSwitcher(){ accountListKey = ""; renderAccountList(); $("switcherModal").classList.add("show"); }
+function closeSwitcher(){ $("switcherModal").classList.remove("show"); }
+$("switchBtn").addEventListener("click", openSwitcher);
+$("switchBtnLogin").addEventListener("click", openSwitcher);
+$("closeSwitcher").addEventListener("click", closeSwitcher);
+$("switcherModal").addEventListener("click", e => {
+  if(e.target === $("switcherModal")) closeSwitcher();
+});
+async function switchToAccount(id){
+  try{
+    const data = await api("/api/accounts/switch", { method:"POST", json:{ id } });
+    closeSwitcher();
+    avatarKey = "";
+    if(data.needs_login){
+      addMode = false;
+      reloginAccountId = id;
+      const a = accounts.find(x => x.id === id);
+      if(a && a.api_id) $("apiId").value = a.api_id;
+      $("phone").value = "";
+      $("loginInfo").textContent = data.message;
+    }else{
+      reloginAccountId = null;
+      pushLog(data.message || "Account switched.");
+    }
+    refreshStatus();
+  }catch(err){ pushLog(err.message); alert(err.message); }
+}
+async function logoutAccount(id){
+  const a = accounts.find(x => x.id === id);
+  const label = a ? (a.name || a.phone_masked || "this account") : "this account";
+  if(!confirm("Logout and remove " + label + "?")) return;
+  try{
+    const data = await api("/api/accounts/logout", { method:"POST", json:{ id } });
+    avatarKey = "";
+    if(reloginAccountId === id) reloginAccountId = null;
+    pushLog(data.message || "Logged out.");
+    refreshStatus();
+    setTimeout(renderAccountList, 300);
+  }catch(err){ pushLog(err.message); alert(err.message); }
+}
+$("addAccountBtn").addEventListener("click", () => {
+  closeSwitcher();
+  addMode = true;
+  reloginAccountId = null;
+  $("phone").value = ""; $("otp").value = ""; $("twoFa").value = "";
+  $("loginInfo").textContent = "";
+  $("loginCard").style.display = "";
+  $("cancelAdd").style.display = "";
+  $("loginHeading").textContent = "Add Telegram account";
+  $("loginCard").scrollIntoView({ behavior:"smooth" });
+});
+$("cancelAdd").addEventListener("click", async () => {
+  addMode = false;
+  reloginAccountId = null;
+  try{ await api("/api/accounts/add/cancel", { method:"POST", json:{} }); }catch(e){}
+  refreshStatus();
+});
 async function doLogout(){
-  if(!confirm("Logout from Telegram? You can then login with another account.")) return;
+  if(activeAccountId){ logoutAccount(activeAccountId); return; }
   try{
     const data = await api("/api/telegram/logout", { method:"POST", json:{ clear_credentials:false } });
     $("loginInfo").textContent = data.message;
@@ -430,7 +560,6 @@ async function doLogout(){
     refreshStatus();
   }catch(err){ $("loginInfo").textContent = err.message; pushLog(err.message); }
 }
-$("logout").addEventListener("click", doLogout);
 $("logoutProfile").addEventListener("click", doLogout);
 
 /* ---------- run / stop / results ---------- */
@@ -492,6 +621,8 @@ function renderLive(s){
   const running = !!run.running;
   runActive = running;
   $("deleteFile").disabled = running || !(dataset && dataset.filename);
+  $("switchBtn").disabled = running;
+  if($("switcherModal").classList.contains("show")) renderAccountList();
   const paused = running && !!run.paused;
   const userPaused = !running && !!run.user_paused;
   $("liveDot").className = "dot" + (paused || userPaused ? " paused" : running ? " on" : "");

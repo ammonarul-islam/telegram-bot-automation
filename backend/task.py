@@ -67,7 +67,10 @@ CONFIG_FILE = DATA_DIR / "config.json"
 DATASET_FILE = DATA_DIR / "dataset.json"
 RESULTS_FILE = DATA_DIR / "results.json"
 RESUME_FILE = DATA_DIR / "resume.json"
-SESSION_PATH = DATA_DIR / "telegram"  # Telethon creates telegram.session
+SESSION_PATH = DATA_DIR / "telegram"  # legacy single-account session (migrated)
+ACCOUNTS_FILE = DATA_DIR / "accounts.json"
+SESSIONS_DIR = DATA_DIR / "sessions"
+MAX_ACCOUNTS = 10
 
 
 
@@ -227,9 +230,11 @@ account_phone_masked = ""
 avatar_bytes: bytes | None = None
 avatar_missing = False
 client: TelegramClient | None = None
+client_account_id: str | None = None  # account (or pending login) the client belongs to
 client_lock: asyncio.Lock | None = None
+accounts_store: dict[str, Any] = {"active_id": None, "accounts": []}
+pending_login: dict[str, Any] | None = None  # add / re-login in progress
 state_lock = threading.RLock()
-phone_code_hash: str | None = None
 
 logs: deque[dict[str, Any]] = deque(maxlen=1000)
 log_counter = 0
@@ -498,11 +503,12 @@ def save_results() -> None:
 
 def public_config() -> dict[str, Any]:
     """API hash is never returned — only whether it is set."""
+    active = active_account()
     return {
-        "api_id": config.get("api_id"),
-        "api_hash_set": bool(config.get("api_hash")),
-        "phone": config.get("phone", ""),
-        "phone_masked": mask_phone(config.get("phone", "")),
+        "api_id": (active or {}).get("api_id", config.get("api_id")),
+        "api_hash_set": bool((active or {}).get("api_hash") or config.get("api_hash")),
+        "phone": (active or {}).get("phone", config.get("phone", "")),
+        "phone_masked": mask_phone((active or {}).get("phone", config.get("phone", ""))),
         "bot": config.get("bot", ""),
         "steps": config.get("steps", []),
         "has_header": False,
@@ -613,8 +619,135 @@ def validate_workflow(bot: str, steps: list[dict[str, Any]]) -> tuple[list[str],
 
 
 # --------------------------------------------------------------------------- #
-# Telegram client
+# Telegram accounts (multiple logins, one active at a time)
+# Accounts + sessions live only in data/ (gitignored). API hash and
+# session files are never returned by any endpoint or written to logs.
 # --------------------------------------------------------------------------- #
+def save_accounts() -> None:
+    write_json(ACCOUNTS_FILE, accounts_store, private=True)
+
+
+def account_list() -> list[dict[str, Any]]:
+    return accounts_store.setdefault("accounts", [])
+
+
+def find_account(account_id: str | None) -> dict[str, Any] | None:
+    if not account_id:
+        return None
+    for account in account_list():
+        if account.get("id") == account_id:
+            return account
+    return None
+
+
+def active_account() -> dict[str, Any] | None:
+    return find_account(accounts_store.get("active_id"))
+
+
+def session_path_for(account: dict[str, Any]) -> Path:
+    return SESSIONS_DIR / str(account.get("session") or account.get("id"))
+
+
+def public_account(account: dict[str, Any]) -> dict[str, Any]:
+    """Safe account info for the website — never the API hash/session."""
+    return {
+        "id": account.get("id"),
+        "name": account.get("name", ""),
+        "username": account.get("username", ""),
+        "phone_masked": account.get("phone_masked") or mask_phone(account.get("phone", "")),
+        "api_id": account.get("api_id"),
+        "active": account.get("id") == accounts_store.get("active_id"),
+        "needs_login": bool(account.get("needs_login")),
+        "created": account.get("created", ""),
+    }
+
+
+def public_accounts() -> list[dict[str, Any]]:
+    return [public_account(a) for a in account_list()]
+
+
+def sync_config_to_active() -> None:
+    """Keep legacy config api_id/api_hash/phone mirroring the active
+    account, so older code paths and the old frontend keep working."""
+    active = active_account()
+    if active:
+        config["api_id"] = active.get("api_id")
+        config["api_hash"] = active.get("api_hash", "")
+        config["phone"] = active.get("phone", "")
+    else:
+        for key in ("api_id", "api_hash", "phone"):
+            config.pop(key, None)
+    save_config()
+
+
+def load_account_cache(account: dict[str, Any] | None) -> None:
+    global account_name, account_username, account_phone_masked
+    global avatar_bytes, avatar_missing
+    account_name = (account or {}).get("name", "") or ""
+    account_username = (account or {}).get("username", "") or ""
+    account_phone_masked = (account or {}).get("phone_masked", "") or \
+        mask_phone((account or {}).get("phone", ""))
+    avatar_bytes = None
+    avatar_missing = False
+
+
+def set_active(account_id: str | None) -> None:
+    accounts_store["active_id"] = account_id
+    save_accounts()
+    load_account_cache(active_account())
+    sync_config_to_active()
+
+
+def migrate_accounts() -> None:
+    """Load accounts.json; on first run turn the legacy single login
+    (config + data/telegram.session) into account #1, copying the
+    session file so the existing login is kept exactly as it was."""
+    global accounts_store, telegram_state
+    stored = read_json(ACCOUNTS_FILE, None)
+    if isinstance(stored, dict) and isinstance(stored.get("accounts"), list):
+        accounts_store = stored
+        if not find_account(accounts_store.get("active_id")):
+            accounts_store["active_id"] = (
+                account_list()[0].get("id") if account_list() else None)
+        load_account_cache(active_account())
+        sync_config_to_active()
+        telegram_state = "disconnected" if active_account() else "not_configured"
+        return
+    legacy_session = Path(str(SESSION_PATH) + ".session")
+    if config.get("api_id") and config.get("api_hash"):
+        account_id = uuid.uuid4().hex[:12]
+        SESSIONS_DIR.mkdir(parents=True, exist_ok=True)
+        if legacy_session.exists():
+            for suffix in (".session", ".session-journal"):
+                src = Path(str(SESSION_PATH) + suffix)
+                dst = SESSIONS_DIR / (account_id + suffix)
+                if src.exists() and not dst.exists():
+                    dst.write_bytes(src.read_bytes())
+                    try:
+                        dst.chmod(0o600)
+                    except OSError:
+                        pass
+        account_list().append({
+            "id": account_id,
+            "name": "",
+            "username": "",
+            "phone": config.get("phone", ""),
+            "phone_masked": mask_phone(config.get("phone", "")),
+            "api_id": config.get("api_id"),
+            "api_hash": config.get("api_hash", ""),
+            "session": account_id,
+            "needs_login": False,
+            "created": now_text(),
+        })
+        accounts_store["active_id"] = account_id
+        save_accounts()
+        load_account_cache(active_account())
+        telegram_state = "disconnected"
+    else:
+        accounts_store = {"active_id": None, "accounts": []}
+        telegram_state = "not_configured"
+
+
 async def get_client_lock() -> asyncio.Lock:
     global client_lock
     if client_lock is None:
@@ -622,31 +755,68 @@ async def get_client_lock() -> asyncio.Lock:
     return client_lock
 
 
-async def get_client() -> TelegramClient:
-    global client, telegram_state
-    api_id = config.get("api_id")
-    api_hash = config.get("api_hash")
-    if not api_id or not api_hash:
-        raise ApiError(status_code=400, detail="Start login with API ID and API hash first.")
+async def disconnect_client() -> None:
+    global client, client_account_id
+    if client is not None:
+        try:
+            await client.disconnect()
+        except Exception:
+            pass
+    client = None
+    client_account_id = None
+
+
+async def connect_client(account_id: str, session_path: Path,
+                         api_id: Any, api_hash: str) -> TelegramClient:
+    """Connect the single Telethon client for one account/pending login."""
+    global client, client_account_id
+    if client is not None and client_account_id != account_id:
+        await disconnect_client()
     if client is None:
-        client = TelegramClient(str(SESSION_PATH), int(api_id), str(api_hash))
+        SESSIONS_DIR.mkdir(parents=True, exist_ok=True)
+        client = TelegramClient(str(session_path), int(api_id), str(api_hash))
+        client_account_id = account_id
     if not client.is_connected():
         await client.connect()
     return client
 
 
-def cache_account(me: Any) -> None:
-    """Remember display name / username / masked phone for the profile header."""
+async def get_client() -> TelegramClient:
+    """Client for the active account (used by runs and avatar)."""
+    active = active_account()
+    if not active or not active.get("api_id") or not active.get("api_hash"):
+        raise ApiError(status_code=400, detail="Login to Telegram first.")
+    return await connect_client(active["id"], session_path_for(active),
+                                 active["api_id"], active["api_hash"])
+
+
+def cache_account(me: Any, account: dict[str, Any] | None = None) -> None:
+    """Remember display name / username / masked phone for the profile."""
     global account_name, account_username, account_phone_masked
     if me is None:
         return
-    account_name = " ".join(
+    name = " ".join(
         x for x in [getattr(me, "first_name", ""), getattr(me, "last_name", "")] if x
     )
-    account_username = getattr(me, "username", "") or ""
+    username = getattr(me, "username", "") or ""
     phone = getattr(me, "phone", "") or ""
-    if phone:
-        account_phone_masked = mask_phone("+" + str(phone).lstrip("+"))
+    masked = mask_phone("+" + str(phone).lstrip("+")) if phone else ""
+    target = account if account is not None else active_account()
+    if target is not None:
+        if name:
+            target["name"] = name
+        target["username"] = username
+        if masked:
+            target["phone_masked"] = masked
+        if phone:
+            target["phone"] = "+" + str(phone).lstrip("+")
+        save_accounts()
+    if target is None or target.get("id") == accounts_store.get("active_id"):
+        if name:
+            account_name = name
+        account_username = username
+        if masked:
+            account_phone_masked = masked
 
 
 def clear_account_cache() -> None:
@@ -660,29 +830,43 @@ def clear_account_cache() -> None:
 
 
 async def refresh_telegram_state() -> bool:
-    """Check if the session is still authorized."""
+    """Check if the active account session is still authorized."""
     global telegram_state, telegram_error
-    if not config.get("api_id") or not config.get("api_hash"):
+    active = active_account()
+    if not active:
         telegram_state = "not_configured"
         return False
+    if pending_login is not None:
+        # Adding/re-logging in another account — the active account
+        # session is untouched on disk; report its known state.
+        return telegram_state == "authorized"
     try:
         tg = await get_client()
         authorized = await tg.is_user_authorized()
         if authorized:
             telegram_state = "authorized"
             telegram_error = ""
+            if active.get("needs_login"):
+                active["needs_login"] = False
+                save_accounts()
             if not account_name:
                 try:
                     cache_account(await tg.get_me())
                 except Exception:
                     pass
-        elif telegram_state not in ("awaiting_code", "awaiting_2fa"):
+        else:
             telegram_state = "disconnected"
+            if not active.get("needs_login"):
+                active["needs_login"] = True
+                save_accounts()
         return authorized
     except Exception as exc:  # network / session problem
         telegram_state = "error"
         telegram_error = str(exc)
         return False
+
+
+migrate_accounts()
 
 
 # --------------------------------------------------------------------------- #
@@ -693,21 +877,29 @@ def health() -> dict[str, Any]:
 
 
 def status() -> dict[str, Any]:
+    active = active_account()
     return {
         "ok": True,
         "time": now_text(),
         "telegram": {
             "state": telegram_state,
             "error": telegram_error,
-            "configured": bool(config.get("api_id")),
-            "api_hash_set": bool(config.get("api_hash")),
-            "phone_masked": account_phone_masked or mask_phone(config.get("phone", "")),
+            "configured": bool(active),
+            "api_hash_set": bool(active and active.get("api_hash")),
+            "phone_masked": account_phone_masked or
+                mask_phone((active or {}).get("phone", "")),
             "name": account_name,
             "username": account_username,
+            "active_account_id": accounts_store.get("active_id"),
+            "accounts": public_accounts(),
+            "pending_login": bool(pending_login),
             "account": {
+                "id": (active or {}).get("id"),
                 "name": account_name,
                 "username": account_username,
-                "phone_masked": account_phone_masked or mask_phone(config.get("phone", "")),
+                "phone_masked": account_phone_masked or
+                    mask_phone((active or {}).get("phone", "")),
+                "needs_login": bool(active and active.get("needs_login")),
             },
         },
         "bot": config.get("bot", ""),
@@ -735,6 +927,16 @@ def save_config_endpoint(payload: dict[str, Any]) -> dict[str, Any]:
     phone = payload_str(payload, "phone").strip()
     if phone:
         config["phone"] = phone
+    active = active_account()
+    if active and (api_id is not None or api_hash or phone):
+        if api_id is not None:
+            active["api_id"] = api_id
+        if api_hash:
+            active["api_hash"] = api_hash
+        if phone:
+            active["phone"] = phone
+            active["phone_masked"] = mask_phone(phone)
+        save_accounts()
     config["bot"] = payload_str(payload, "bot").strip()
     config["steps"] = normalize_steps(payload.get("steps"))
     config["has_header"] = False
@@ -761,61 +963,169 @@ def validate_endpoint(payload: dict[str, Any]) -> dict[str, Any]:
 
 
 # --------------------------------------------------------------------------- #
-# API — Telegram login
+# API — Telegram login / accounts
 # --------------------------------------------------------------------------- #
+def _digits(phone: str) -> str:
+    return re.sub(r"\D", "", phone or "")
+
+
+def _check_account_change_allowed() -> None:
+    if run_state["running"]:
+        raise ApiError(status_code=400,
+                       detail="A run is active — stop it first, then switch accounts.")
+
+
+def _delete_session_files(session_name: str) -> None:
+    for suffix in (".session", ".session-journal"):
+        try:
+            (SESSIONS_DIR / (session_name + suffix)).unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
+async def _cancel_pending_locked() -> None:
+    """Drop a pending add/re-login and reconnect the active account."""
+    global pending_login, telegram_state
+    pending = pending_login
+    pending_login = None
+    await disconnect_client()
+    if pending and pending.get("is_new"):
+        _delete_session_files(pending["id"])
+    if active_account():
+        await refresh_telegram_state()
+    else:
+        telegram_state = "not_configured"
+
+
+async def _finalize_login_locked(me: Any) -> dict[str, Any]:
+    """Pending login succeeded: save the account and make it active."""
+    global pending_login, telegram_state, telegram_error
+    pending = pending_login or {}
+    account = find_account(pending.get("target_id"))
+    if account is None:
+        account = {
+            "id": pending.get("id") or uuid.uuid4().hex[:12],
+            "name": "", "username": "",
+            "phone": pending.get("phone", ""),
+            "phone_masked": mask_phone(pending.get("phone", "")),
+            "api_id": pending.get("api_id"),
+            "api_hash": pending.get("api_hash", ""),
+            "session": pending.get("id"),
+            "needs_login": False,
+            "created": now_text(),
+        }
+        account_list().append(account)
+    else:
+        account.update({
+            "api_id": pending.get("api_id", account.get("api_id")),
+            "api_hash": pending.get("api_hash", account.get("api_hash", "")),
+            "phone": pending.get("phone", account.get("phone", "")),
+            "phone_masked": mask_phone(pending.get("phone", account.get("phone", ""))),
+            "needs_login": False,
+        })
+    pending_login = None
+    accounts_store["active_id"] = account["id"]
+    save_accounts()
+    load_account_cache(account)
+    sync_config_to_active()
+    cache_account(me, account)
+    telegram_state = "authorized"
+    telegram_error = ""
+    return account
+
+
 async def send_code(payload: dict[str, Any]) -> dict[str, Any]:
-    global phone_code_hash, telegram_state, telegram_error, client
-    api_id = payload.get("api_id")
+    """Start a login: first account, add another account
+    (add_account=true), or re-login an existing account (account_id).
+    The current active account stays logged in on disk either way."""
+    global pending_login, telegram_state, telegram_error
+    _check_account_change_allowed()
+    add_account = payload_bool(payload, "add_account", False)
+    target = find_account(payload_str(payload, "account_id").strip() or None)
+    phone = payload_str(payload, "phone").strip() or (target or {}).get("phone", "")
+    if not add_account and not target and active_account() and \
+            _digits(phone) and _digits(phone) != _digits(active_account().get("phone", "")):
+        add_account = True  # different number = another account, keep current
+    if not target and _digits(phone):
+        for account in account_list():
+            if _digits(account.get("phone", "")) == _digits(phone):
+                target = account
+                break
+    api_id = payload.get("api_id") or (target or {}).get("api_id") or config.get("api_id")
     if not isinstance(api_id, int) or isinstance(api_id, bool) or api_id <= 0:
         raise ApiError(status_code=400, detail="Invalid API ID.")
-    phone = payload_str(payload, "phone").strip()
-    if not re.fullmatch(r"\+?[0-9\s\-()]{7,20}", phone):
+    if not re.fullmatch(r"\+?[0-9\s\-()]{7,20}", phone or ""):
         raise ApiError(status_code=400, detail="Write the phone number with country code, e.g. +8801... or +33...")
-    api_hash = payload_str(payload, "api_hash").strip() or config.get("api_hash", "")
+    api_hash = payload_str(payload, "api_hash").strip() or \
+        (target or {}).get("api_hash", "") or config.get("api_hash", "")
     if len(api_hash) < 16:
         raise ApiError(status_code=400, detail="Enter the API hash.")
-    # if API ID/hash changed, close old client and rebuild
-    if client is not None and (config.get("api_id") != api_id or config.get("api_hash") != api_hash):
-        try:
-            await client.disconnect()
-        except Exception:
-            pass
-        client = None
-    config.update({"api_id": api_id, "api_hash": api_hash, "phone": phone})
-    save_config()
+    if not target and len(account_list()) >= MAX_ACCOUNTS:
+        raise ApiError(status_code=400,
+                       detail=f"Maximum {MAX_ACCOUNTS} accounts. Logout one first.")
     async with await get_client_lock():
+        if pending_login is not None:
+            await _cancel_pending_locked()
+        pending_id = target["id"] if target else uuid.uuid4().hex[:12]
+        pending_login = {
+            "id": pending_id,
+            "target_id": target["id"] if target else None,
+            "is_new": target is None,
+            "api_id": api_id,
+            "api_hash": api_hash,
+            "phone": phone,
+            "phone_code_hash": None,
+            "awaiting_2fa": False,
+        }
         try:
-            tg = await get_client()
+            session_path = session_path_for(target) if target else SESSIONS_DIR / pending_id
+            tg = await connect_client(pending_id, session_path, api_id, api_hash)
             if await tg.is_user_authorized():
-                telegram_state = "authorized"
-                try:
-                    cache_account(await tg.get_me())
-                except Exception:
-                    pass
-                return {"ok": True, "state": telegram_state, "message": "Already logged in, no OTP needed."}
+                me = await tg.get_me()
+                account = await _finalize_login_locked(me)
+                return {"ok": True, "state": telegram_state,
+                        "message": "Already logged in, no OTP needed.",
+                        "account": public_account(account),
+                        "accounts": public_accounts()}
             sent = await tg.send_code_request(phone)
-            phone_code_hash = sent.phone_code_hash
-            telegram_state = "awaiting_code"
+            pending_login["phone_code_hash"] = sent.phone_code_hash
+            if not active_account():
+                telegram_state = "awaiting_code"
             telegram_error = ""
             add_log(f"Telegram OTP sent to {mask_phone(phone)}.")
-            return {"ok": True, "state": telegram_state, "message": "OTP sent. Enter the code from the Telegram app."}
+            return {"ok": True, "state": "awaiting_code",
+                    "message": "OTP sent. Enter the code from the Telegram app."}
         except ApiError:
             raise
         except Exception as exc:
-            telegram_state = "error"
+            await _cancel_pending_locked()
             telegram_error = str(exc)
             raise ApiError(status_code=400, detail=f"Could not send OTP: {exc}") from exc
 
 
 async def verify(payload: dict[str, Any]) -> dict[str, Any]:
-    global telegram_state, telegram_error
-    phone = config.get("phone", "")
-    if not phone:
-        raise ApiError(status_code=400, detail="Send the OTP with your phone number first.")
+    global telegram_state, telegram_error, pending_login
+    _check_account_change_allowed()
     async with await get_client_lock():
-        tg = await get_client()
+        if pending_login is None:
+            active = active_account()
+            if not active:
+                raise ApiError(status_code=400, detail="Send the OTP with your phone number first.")
+            pending_login = {
+                "id": active["id"], "target_id": active["id"], "is_new": False,
+                "api_id": active.get("api_id"), "api_hash": active.get("api_hash", ""),
+                "phone": active.get("phone", ""), "phone_code_hash": None,
+                "awaiting_2fa": telegram_state == "awaiting_2fa",
+            }
+        pending = pending_login
+        phone = pending.get("phone", "")
         try:
-            if telegram_state == "awaiting_2fa":
+            tg = await connect_client(
+                pending["id"],
+                session_path_for(find_account(pending.get("target_id")) or
+                                 {"id": pending["id"], "session": pending["id"]}),
+                pending["api_id"], pending["api_hash"])
+            if pending.get("awaiting_2fa"):
                 if not payload_str(payload, "password"):
                     raise ApiError(status_code=400, detail="Enter the 2FA password.")
                 await tg.sign_in(password=payload_str(payload, "password"))
@@ -824,70 +1134,147 @@ async def verify(payload: dict[str, Any]) -> dict[str, Any]:
                 if not code:
                     raise ApiError(status_code=400, detail="Enter the OTP code.")
                 try:
-                    await tg.sign_in(phone=phone, code=code, phone_code_hash=phone_code_hash)
+                    await tg.sign_in(phone=phone, code=code,
+                                     phone_code_hash=pending.get("phone_code_hash"))
                 except SessionPasswordNeededError:
                     if payload_str(payload, "password"):
                         await tg.sign_in(password=payload_str(payload, "password"))
                     else:
-                        telegram_state = "awaiting_2fa"
+                        pending["awaiting_2fa"] = True
+                        if not active_account() or \
+                                accounts_store.get("active_id") == pending.get("target_id"):
+                            telegram_state = "awaiting_2fa"
                         return {
                             "ok": False,
-                            "state": telegram_state,
+                            "state": "awaiting_2fa",
                             "message": "This account has 2FA. Enter the 2FA password and press again.",
                         }
-            telegram_state = "authorized"
-            telegram_error = ""
             me = await tg.get_me()
-            clear_account_cache()
-            cache_account(me)
-            name = account_name
+            account = await _finalize_login_locked(me)
+            name = account.get("name", "")
             add_log(f"Telegram logged in: {name or mask_phone(phone)}. Session saved.")
-            return {"ok": True, "state": telegram_state, "message": "Logged in. No need to login again.", "name": name}
+            return {"ok": True, "state": telegram_state,
+                    "message": "Logged in. No need to login again.",
+                    "name": name, "account": public_account(account),
+                    "accounts": public_accounts()}
         except ApiError:
             raise
         except (PhoneCodeInvalidError, PhoneCodeExpiredError) as exc:
             raise ApiError(status_code=400, detail="OTP code is wrong or expired. Send OTP again.") from exc
         except Exception as exc:
-            telegram_state = "error"
             telegram_error = str(exc)
             raise ApiError(status_code=400, detail=f"Login failed: {exc}") from exc
 
 
-async def logout(payload: dict[str, Any]) -> dict[str, Any]:
-    global client, telegram_state, phone_code_hash
-    if run_state["running"]:
-        raise ApiError(status_code=400, detail="A run is active — stop it first, then logout.")
+async def cancel_add_account(payload: dict[str, Any]) -> dict[str, Any]:
     async with await get_client_lock():
-        if client is not None:
-            try:
-                if client.is_connected():
-                    await client.log_out()
-            except Exception:
-                pass
-            client = None
-        for suffix in (".session", ".session-journal"):
-            try:
-                Path(str(SESSION_PATH) + suffix).unlink(missing_ok=True)
-            except OSError:
-                pass
-        phone_code_hash = None
-        clear_account_cache()
-        telegram_state = "disconnected"
-        if payload_bool(payload, "clear_credentials", False):
-            for key in ("api_id", "api_hash", "phone"):
-                config.pop(key, None)
-            telegram_state = "not_configured"
-        save_config()
-    add_log("Logged out of Telegram. Another account can login now.")
-    return {"ok": True, "state": telegram_state, "message": "Logged out."}
+        if pending_login is not None:
+            await _cancel_pending_locked()
+    return {"ok": True, "state": telegram_state, "message": "Cancelled.",
+            "accounts": public_accounts()}
 
 
-async def get_avatar() -> bytes | None:
-    """Own Telegram profile photo bytes (cached), or None if unavailable."""
+async def switch_account(payload: dict[str, Any]) -> dict[str, Any]:
+    global telegram_state, telegram_error
+    _check_account_change_allowed()
+    account = find_account(payload_str(payload, "id").strip() or
+                           payload_str(payload, "account_id").strip() or None)
+    if account is None:
+        raise ApiError(status_code=404, detail="Account not found.")
+    async with await get_client_lock():
+        if pending_login is not None:
+            await _cancel_pending_locked()
+        if accounts_store.get("active_id") != account["id"]:
+            await disconnect_client()
+            set_active(account["id"])
+        try:
+            tg = await get_client()
+            if await tg.is_user_authorized():
+                account["needs_login"] = False
+                save_accounts()
+                telegram_state = "authorized"
+                telegram_error = ""
+                try:
+                    cache_account(await tg.get_me(), account)
+                except Exception:
+                    pass
+                add_log(f"Switched to Telegram account: "
+                        f"{account.get('name') or account.get('phone_masked')}.")
+                return {"ok": True, "state": telegram_state, "needs_login": False,
+                        "message": "Account switched.",
+                        "account": public_account(account),
+                        "accounts": public_accounts()}
+            account["needs_login"] = True
+            save_accounts()
+            telegram_state = "disconnected"
+            return {"ok": True, "state": telegram_state, "needs_login": True,
+                    "message": "This account needs login again. Enter the OTP.",
+                    "account": public_account(account),
+                    "accounts": public_accounts()}
+        except Exception as exc:
+            telegram_state = "error"
+            telegram_error = str(exc)
+            raise ApiError(status_code=400,
+                           detail=f"Could not switch account: {exc}") from exc
+
+
+async def logout(payload: dict[str, Any]) -> dict[str, Any]:
+    """Logout and remove one account (default: the active one).
+    If the active account is removed, another account becomes active."""
+    global telegram_state, pending_login
+    _check_account_change_allowed()
+    account_id = payload_str(payload, "id").strip() or \
+        payload_str(payload, "account_id").strip() or accounts_store.get("active_id")
+    account = find_account(account_id)
+    async with await get_client_lock():
+        if pending_login is not None:
+            await _cancel_pending_locked()
+        if account is None:
+            telegram_state = "not_configured" if not account_list() else telegram_state
+            return {"ok": True, "state": telegram_state, "message": "Logged out.",
+                    "accounts": public_accounts()}
+        was_active = accounts_store.get("active_id") == account["id"]
+        try:
+            tg = await connect_client(account["id"], session_path_for(account),
+                                      account["api_id"], account["api_hash"])
+            if await tg.is_user_authorized():
+                await tg.log_out()
+        except Exception:
+            pass
+        await disconnect_client()
+        _delete_session_files(str(account.get("session") or account["id"]))
+        accounts_store["accounts"] = [a for a in account_list()
+                                      if a.get("id") != account["id"]]
+        if was_active:
+            remaining = account_list()
+            set_active(remaining[0]["id"] if remaining else None)
+            if remaining:
+                await refresh_telegram_state()
+            else:
+                telegram_state = "not_configured"
+                clear_account_cache()
+        else:
+            save_accounts()
+            if active_account():
+                await refresh_telegram_state()
+        if payload_bool(payload, "clear_credentials", False) and not account_list():
+            sync_config_to_active()
+    add_log("Telegram account logged out and removed.")
+    return {"ok": True, "state": telegram_state, "message": "Logged out.",
+            "accounts": public_accounts(),
+            "active_account_id": accounts_store.get("active_id")}
+
+
+async def get_avatar(account_id: str | None = None) -> bytes | None:
+    """Active account profile photo bytes (cached), or None.
+    Other accounts use letter avatars in the switch list."""
     global avatar_bytes, avatar_missing
+    if account_id and account_id != accounts_store.get("active_id"):
+        return None
     if avatar_bytes:
         return avatar_bytes
-    if avatar_missing or not config.get("api_id") or not config.get("api_hash"):
+    active = active_account()
+    if avatar_missing or not active or pending_login is not None:
         return None
     try:
         tg = await get_client()
@@ -1495,6 +1882,9 @@ async def start_run(payload: dict[str, Any]) -> dict[str, Any]:
         raise ApiError(status_code=400, detail=" ".join(errors))
     if not data_rows_for(has_header):
         raise ApiError(status_code=400, detail="Upload an Excel/CSV file first.")
+    if pending_login is not None:
+        raise ApiError(status_code=400,
+                       detail="Finish adding the account (or cancel) first.")
     if not await refresh_telegram_state():
         raise ApiError(status_code=400, detail="Not logged in to Telegram. Login first.")
     config.update({"bot": bot, "steps": steps, "has_header": has_header})
@@ -1758,7 +2148,7 @@ class Handler(BaseHTTPRequestHandler):
                 check_for_update_in_background()
                 self.send_json(200, status())
             elif self.command == "GET" and path == "/api/telegram/avatar":
-                photo = run_on_telegram_loop(get_avatar(), timeout=60)
+                photo = run_on_telegram_loop(get_avatar(query.get("account", [None])[0]), timeout=60)
                 if not photo:
                     raise ApiError(404, "No profile photo.")
                 self.send_bytes(
@@ -1789,6 +2179,17 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_json(200, run_on_telegram_loop(verify(self.read_json()), timeout=120))
             elif self.command == "POST" and path == "/api/telegram/logout":
                 self.send_json(200, run_on_telegram_loop(logout(self.read_json()), timeout=60))
+            elif self.command == "POST" and path == "/api/accounts/add/start":
+                payload = self.read_json(); payload["add_account"] = True
+                self.send_json(200, run_on_telegram_loop(send_code(payload), timeout=120))
+            elif self.command == "POST" and path == "/api/accounts/add/verify":
+                self.send_json(200, run_on_telegram_loop(verify(self.read_json()), timeout=120))
+            elif self.command == "POST" and path == "/api/accounts/add/cancel":
+                self.send_json(200, run_on_telegram_loop(cancel_add_account(self.read_json()), timeout=60))
+            elif self.command == "POST" and path == "/api/accounts/switch":
+                self.send_json(200, run_on_telegram_loop(switch_account(self.read_json()), timeout=60))
+            elif self.command == "POST" and path == "/api/accounts/logout":
+                self.send_json(200, run_on_telegram_loop(logout(self.read_json()), timeout=60))
             elif self.command == "POST" and path == "/api/upload":
                 body = self.read_body()
                 filename, raw, has_header = parse_upload_form(
@@ -1811,6 +2212,9 @@ class Handler(BaseHTTPRequestHandler):
                 "/api/logs", "/api/results/download", "/api/validate",
                 "/api/telegram/send-code", "/api/telegram/verify",
                 "/api/telegram/logout", "/api/telegram/avatar",
+                "/api/accounts/add/start", "/api/accounts/add/verify",
+                "/api/accounts/add/cancel", "/api/accounts/switch",
+                "/api/accounts/logout",
                 "/api/upload", "/api/run",
                 "/api/run/stop", "/api/results/clear", "/api/dataset/delete",
             }:
@@ -1835,7 +2239,7 @@ def start_telegram_loop() -> None:
 
     def runner() -> None:
         asyncio.set_event_loop(telegram_loop)
-        if config.get("api_id"):
+        if active_account():
             telegram_loop.create_task(refresh_telegram_state())
         telegram_loop.run_forever()
 
