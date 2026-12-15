@@ -196,6 +196,11 @@ results: list[dict[str, Any]] = read_json(RESULTS_FILE, [])
 
 telegram_state = "not_configured" if not config.get("api_id") else "disconnected"
 telegram_error = ""
+account_name = ""
+account_username = ""
+account_phone_masked = ""
+avatar_bytes: bytes | None = None
+avatar_missing = False
 client: TelegramClient | None = None
 client_lock: asyncio.Lock | None = None
 state_lock = threading.RLock()
@@ -463,6 +468,30 @@ async def get_client() -> TelegramClient:
     return client
 
 
+def cache_account(me: Any) -> None:
+    """Remember display name / username / masked phone for the profile header."""
+    global account_name, account_username, account_phone_masked
+    if me is None:
+        return
+    account_name = " ".join(
+        x for x in [getattr(me, "first_name", ""), getattr(me, "last_name", "")] if x
+    )
+    account_username = getattr(me, "username", "") or ""
+    phone = getattr(me, "phone", "") or ""
+    if phone:
+        account_phone_masked = mask_phone("+" + str(phone).lstrip("+"))
+
+
+def clear_account_cache() -> None:
+    global account_name, account_username, account_phone_masked
+    global avatar_bytes, avatar_missing
+    account_name = ""
+    account_username = ""
+    account_phone_masked = ""
+    avatar_bytes = None
+    avatar_missing = False
+
+
 async def refresh_telegram_state() -> bool:
     """Check if the session is still authorized."""
     global telegram_state, telegram_error
@@ -475,6 +504,11 @@ async def refresh_telegram_state() -> bool:
         if authorized:
             telegram_state = "authorized"
             telegram_error = ""
+            if not account_name:
+                try:
+                    cache_account(await tg.get_me())
+                except Exception:
+                    pass
         elif telegram_state not in ("awaiting_code", "awaiting_2fa"):
             telegram_state = "disconnected"
         return authorized
@@ -500,7 +534,14 @@ def status() -> dict[str, Any]:
             "error": telegram_error,
             "configured": bool(config.get("api_id")),
             "api_hash_set": bool(config.get("api_hash")),
-            "phone_masked": mask_phone(config.get("phone", "")),
+            "phone_masked": account_phone_masked or mask_phone(config.get("phone", "")),
+            "name": account_name,
+            "username": account_username,
+            "account": {
+                "name": account_name,
+                "username": account_username,
+                "phone_masked": account_phone_masked or mask_phone(config.get("phone", "")),
+            },
         },
         "bot": config.get("bot", ""),
         "dataset": dataset_summary(),
@@ -580,6 +621,10 @@ async def send_code(payload: dict[str, Any]) -> dict[str, Any]:
             tg = await get_client()
             if await tg.is_user_authorized():
                 telegram_state = "authorized"
+                try:
+                    cache_account(await tg.get_me())
+                except Exception:
+                    pass
                 return {"ok": True, "state": telegram_state, "message": "Already logged in, no OTP needed."}
             sent = await tg.send_code_request(phone)
             phone_code_hash = sent.phone_code_hash
@@ -626,7 +671,9 @@ async def verify(payload: dict[str, Any]) -> dict[str, Any]:
             telegram_state = "authorized"
             telegram_error = ""
             me = await tg.get_me()
-            name = " ".join(x for x in [getattr(me, "first_name", ""), getattr(me, "last_name", "")] if x)
+            clear_account_cache()
+            cache_account(me)
+            name = account_name
             add_log(f"Telegram logged in: {name or mask_phone(phone)}. Session saved.")
             return {"ok": True, "state": telegram_state, "message": "Logged in. No need to login again.", "name": name}
         except ApiError:
@@ -657,6 +704,7 @@ async def logout(payload: dict[str, Any]) -> dict[str, Any]:
             except OSError:
                 pass
         phone_code_hash = None
+        clear_account_cache()
         telegram_state = "disconnected"
         if payload_bool(payload, "clear_credentials", False):
             for key in ("api_id", "api_hash", "phone"):
@@ -665,6 +713,32 @@ async def logout(payload: dict[str, Any]) -> dict[str, Any]:
         save_config()
     add_log("Logged out of Telegram. Another account can login now.")
     return {"ok": True, "state": telegram_state, "message": "Logged out."}
+
+
+async def get_avatar() -> bytes | None:
+    """Own Telegram profile photo bytes (cached), or None if unavailable."""
+    global avatar_bytes, avatar_missing
+    if avatar_bytes:
+        return avatar_bytes
+    if avatar_missing or not config.get("api_id") or not config.get("api_hash"):
+        return None
+    try:
+        tg = await get_client()
+        if not await tg.is_user_authorized():
+            return None
+        if not account_name:
+            try:
+                cache_account(await tg.get_me())
+            except Exception:
+                pass
+        data = await tg.download_profile_photo("me", file=bytes)
+        if isinstance(data, (bytes, bytearray)) and data:
+            avatar_bytes = bytes(data)
+            return avatar_bytes
+        avatar_missing = True
+        return None
+    except Exception:
+        return None
 
 
 # --------------------------------------------------------------------------- #
@@ -1225,6 +1299,14 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_json(200, health())
             elif self.command == "GET" and path == "/api/status":
                 self.send_json(200, status())
+            elif self.command == "GET" and path == "/api/telegram/avatar":
+                photo = run_on_telegram_loop(get_avatar(), timeout=60)
+                if not photo:
+                    raise ApiError(404, "No profile photo.")
+                self.send_bytes(
+                    200, photo, "image/jpeg",
+                    {"Cache-Control": "private, max-age=3600"},
+                )
             elif self.command == "GET" and path == "/api/config":
                 self.send_json(200, get_config())
             elif self.command == "GET" and path == "/api/dataset":
@@ -1267,7 +1349,8 @@ class Handler(BaseHTTPRequestHandler):
                 "/", "/api/health", "/api/status", "/api/config", "/api/dataset",
                 "/api/logs", "/api/results/download", "/api/validate",
                 "/api/telegram/send-code", "/api/telegram/verify",
-                "/api/telegram/logout", "/api/upload", "/api/run",
+                "/api/telegram/logout", "/api/telegram/avatar",
+                "/api/upload", "/api/run",
                 "/api/run/stop", "/api/results/clear",
             }:
                 raise ApiError(405, "Method not allowed here.")

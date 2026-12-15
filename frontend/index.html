@@ -49,13 +49,42 @@
   .dot.paused{background:#fbbf24;box-shadow:0 0 8px #fbbf24}
   .paused-banner{display:none;background:#451a03;border:2px solid #f59e0b;color:#fde68a;border-radius:12px;padding:14px;margin:0 0 12px;font-size:17px;font-weight:700;line-height:1.65}
   .paused-banner.show{display:block}
+  .profile{padding:0}
+  .profile-banner{height:64px;background:linear-gradient(120deg,#2563eb,#16a34a)}
+  .profile-body{padding:0 16px 16px}
+  .profile-row{display:flex;gap:14px;align-items:flex-end;flex-wrap:wrap}
+  .avatar-wrap{width:84px;height:84px;border-radius:50%;margin-top:-42px;border:4px solid #1e293b;background:linear-gradient(135deg,#2563eb,#16a34a);display:flex;align-items:center;justify-content:center;overflow:hidden;flex:0 0 auto}
+  .avatar-wrap img{width:100%;height:100%;object-fit:cover;display:none}
+  .avatar-letter{font-size:36px;font-weight:800;color:#fff}
+  .profile-info{flex:1 1 180px;min-width:0;padding-top:8px}
+  .profile-name{font-size:23px;font-weight:800;line-height:1.25;word-break:break-word}
+  .profile-sub{color:#94a3b8;font-size:14px;margin-top:2px;word-break:break-word}
+  .logged-in{color:#4ade80;font-size:14px;font-weight:700;margin-top:4px}
 </style>
 </head>
 <body>
 <main>
   <h1>Telegram Bot Automation</h1>
 
-  <div class="card">
+  <div class="card profile" id="profileCard" style="display:none">
+    <div class="profile-banner"></div>
+    <div class="profile-body">
+      <div class="profile-row">
+        <div class="avatar-wrap">
+          <img id="profileAvatar" alt="">
+          <span class="avatar-letter" id="profileLetter">T</span>
+        </div>
+        <div class="profile-info">
+          <div class="profile-name" id="profileName">Telegram account</div>
+          <div class="profile-sub" id="profileSub"></div>
+          <div class="logged-in"><span class="dot on"></span>Logged in</div>
+        </div>
+        <button class="ghost" id="logoutProfile">Logout</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="card" id="loginCard" style="display:none">
     <h2>1. Telegram Login (one time)</h2>
     <p class="status" id="telegramStatus">Checking status…</p>
     <div class="grid">
@@ -348,14 +377,41 @@ $("verify").addEventListener("click", async () => {
     refreshStatus();
   }catch(err){ $("loginInfo").textContent = err.message; }
 });
-$("logout").addEventListener("click", async () => {
+let avatarKey = "";
+function renderTelegram(t){
+  const loggedIn = t && t.state === "authorized";
+  $("profileCard").style.display = loggedIn ? "" : "none";
+  $("loginCard").style.display = loggedIn ? "none" : "";
+  if(!loggedIn){ avatarKey = ""; return; }
+  const account = t.account || {};
+  const name = t.name || account.name || "";
+  const username = t.username || account.username || "";
+  const masked = t.phone_masked || account.phone_masked || "";
+  $("profileName").textContent = name || masked || "Telegram account";
+  $("profileSub").textContent = [username ? "@" + username : "", name ? masked : ""].filter(Boolean).join("  •  ");
+  $("profileLetter").textContent = (name || username || "T").trim().charAt(0).toUpperCase() || "T";
+  const key = name + "|" + username + "|" + masked;
+  if(key !== avatarKey){
+    avatarKey = key;
+    const img = $("profileAvatar");
+    img.style.display = "none";
+    $("profileLetter").style.display = "";
+    img.onload = () => { img.style.display = "block"; $("profileLetter").style.display = "none"; };
+    img.onerror = () => { img.style.display = "none"; $("profileLetter").style.display = ""; };
+    img.src = API_BASE + "/api/telegram/avatar?v=" + encodeURIComponent(key);
+  }
+}
+async function doLogout(){
   if(!confirm("Logout from Telegram? You can then login with another account.")) return;
   try{
     const data = await api("/api/telegram/logout", { method:"POST", json:{ clear_credentials:false } });
     $("loginInfo").textContent = data.message;
+    avatarKey = "";
     refreshStatus();
-  }catch(err){ $("loginInfo").textContent = err.message; }
-});
+  }catch(err){ $("loginInfo").textContent = err.message; pushLog(err.message); }
+}
+$("logout").addEventListener("click", doLogout);
+$("logoutProfile").addEventListener("click", doLogout);
 
 /* ---------- run / stop / results ---------- */
 function validateBeforeRun(){
@@ -460,10 +516,12 @@ async function refreshStatus(){
     if(s.telegram){
       $("telegramStatus").textContent = telegramStateText(s.telegram.state, s.telegram.phone_masked)
         + (s.telegram.error ? " (" + s.telegram.error + ")" : "");
+      renderTelegram(s.telegram);
     }
     if(s.dataset && s.dataset.filename) { dataset = s.dataset; showDataset(); }
     renderLive(s);
   }catch(err){
+    if($("profileCard").style.display === "none") $("loginCard").style.display = "";
     if(IS_PAGES) $("telegramStatus").textContent = "⚠ " + BACKEND_HINT;
     /* backend off — will retry silently */
   }
