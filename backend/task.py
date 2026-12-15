@@ -17,6 +17,7 @@ import io
 import json
 import os
 import re
+import subprocess
 import threading
 import time
 import uuid
@@ -237,6 +238,86 @@ def add_log(message: str, level: str = "info") -> dict[str, Any]:
         logs.append(entry)
     print(f"[{entry['time']}] {message}", flush=True)
     return entry
+
+
+# --------------------------------------------------------------------------- #
+# Auto-update — HTML বদলালে page refresh-এই নতুনটা আসবে, Termux-এ বারবার
+# git pull করতে হবে না। Page খোলার সময় (কাজ না চললে) backend নিজে
+# GitHub থেকে `git pull --ff-only` করে frontend/index.html টাটকা পড়ে দেয়।
+# backend/task.py নিজে বদলালে চলতি process পুরোনো code-এই চলবে —
+# সেটার জন্য একবার restart লাগবে (session/run হারানোর ঝুঁকিতে auto-restart নয়)।
+# বন্ধ করতে চাইলে .env-তে AUTO_UPDATE=0 দাও।
+# --------------------------------------------------------------------------- #
+_auto_update_lock = threading.Lock()
+_auto_update_last_check = 0.0
+_auto_update_last_fail_log = 0.0
+
+
+def _auto_update_enabled() -> bool:
+    return os.environ.get("AUTO_UPDATE", "1").strip().lower() not in (
+        "0", "false", "no", "off",
+    )
+
+
+def maybe_auto_update(force: bool = False, timeout: float = 15.0) -> bool:
+    """সুযোগ থাকলে git pull করে। যেকোনো ব্যর্থতা চুপচাপ উপেক্ষা করা হয় —
+    offline থাকলেও, git না থাকলেও, local বদল থাকলেও page আগেরটাই খুলবে।
+    একসঙ্গে অনেক request এলে একটাই pull চলবে, বাকিরা অপেক্ষা না করে
+    চলতি ফাইলটাই পেয়ে যাবে। নতুন update টানা হলে True ফেরত দেয়।"""
+    global _auto_update_last_check, _auto_update_last_fail_log
+    if not _auto_update_enabled():
+        return False
+    if run_state["running"]:
+        return False
+    try:
+        interval = float(os.environ.get("AUTO_UPDATE_INTERVAL", "30"))
+    except ValueError:
+        interval = 30.0
+    now = time.monotonic()
+    if not force and now - _auto_update_last_check < interval:
+        return False
+    if not _auto_update_lock.acquire(blocking=False):
+        return False
+    try:
+        now = time.monotonic()
+        if not force and now - _auto_update_last_check < interval:
+            return False
+        _auto_update_last_check = now
+        if not (ROOT / ".git").exists():
+            return False
+        env = dict(os.environ, GIT_TERMINAL_PROMPT="0")
+        try:
+            result = subprocess.run(
+                ["git", "pull", "--ff-only"],
+                cwd=str(ROOT),
+                capture_output=True,
+                text=True,
+                timeout=timeout,
+                env=env,
+            )
+        except Exception as exc:  # git নেই / timeout / offline — page তবু খুলবে
+            if now - _auto_update_last_fail_log > 600:
+                _auto_update_last_fail_log = now
+                add_log(f"Auto-update চেক হয়নি ({exc}) — আগের পেজটাই দেখানো হচ্ছে।", "warning")
+            return False
+        output = (result.stdout or "") + (result.stderr or "")
+        if result.returncode != 0:
+            if now - _auto_update_last_fail_log > 600:
+                _auto_update_last_fail_log = now
+                add_log("Auto-update হয়নি (offline বা local বদল থাকতে পারে) — আগের পেজটাই দেখানো হচ্ছে।", "warning")
+            return False
+        if "Already up to date" in output:
+            return False
+        add_log("নতুন update টানা হয়েছে GitHub থেকে — পেজ refresh করলেই নতুনটা দেখবে।")
+        if "backend/task.py" in output:
+            add_log(
+                "এই update-এ backend-এর code-ও বদলেছে — HTML এখনই নতুনটা চলবে, "
+                "কিন্তু backend-এর বদল পেতে Termux-এ একবার Ctrl+C দিয়ে আবার চালাতে হবে।",
+                "warning",
+            )
+        return True
+    finally:
+        _auto_update_lock.release()
 
 
 def save_config() -> None:
@@ -1052,12 +1133,45 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, format: str, *args: Any) -> None:
         pass  # নিজের log-ই যথেষ্ট, terminal ভরবে না
 
+    # -- CORS: GitHub Pages-এর HTML যেন Termux backend-এ API করতে পারে ---- #
+    def cors_origin(self) -> str | None:
+        origin = (self.headers.get("Origin") or "").strip()
+        if origin == "https://ammonarul-islam.github.io":
+            return origin
+        if re.fullmatch(r"https?://(127\.0\.0\.1|localhost)(:\d+)?", origin):
+            return origin
+        return None
+
+    def cors_headers(self) -> dict[str, str]:
+        origin = self.cors_origin()
+        if not origin:
+            return {}
+        return {
+            "Access-Control-Allow-Origin": origin,
+            "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+            "Access-Control-Allow-Headers": "Content-Type",
+            "Access-Control-Allow-Private-Network": "true",
+            "Access-Control-Expose-Headers": "Content-Disposition",
+            "Vary": "Origin",
+        }
+
+    def do_OPTIONS(self) -> None:
+        headers = self.cors_headers()
+        self.send_response(204)
+        for key, value in headers.items():
+            self.send_header(key, value)
+        self.send_header("Access-Control-Max-Age", "86400")
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
     # -- response helper ---------------------------------------------------- #
     def send_bytes(self, status_code: int, body: bytes, content_type: str,
                    extra_headers: dict[str, str] | None = None) -> None:
         self.send_response(status_code)
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))
+        for key, value in self.cors_headers().items():
+            self.send_header(key, value)
         for key, value in (extra_headers or {}).items():
             self.send_header(key, value)
         self.end_headers()
@@ -1102,9 +1216,15 @@ class Handler(BaseHTTPRequestHandler):
         query = parse_qs(parsed.query)
         try:
             if self.command in ("GET", "HEAD") and path == "/":
+                # কাজ না চললে page খোলার আগেই GitHub থেকে নতুন HTML টেনে নাও
+                if self.command == "GET":
+                    maybe_auto_update()
                 if not FRONTEND.exists():
                     raise ApiError(500, "frontend/index.html পাওয়া যায়নি।")
-                self.send_bytes(200, FRONTEND.read_bytes(), "text/html; charset=utf-8")
+                self.send_bytes(
+                    200, FRONTEND.read_bytes(), "text/html; charset=utf-8",
+                    {"Cache-Control": "no-cache"},
+                )
             elif self.command == "GET" and path == "/api/health":
                 self.send_json(200, health())
             elif self.command == "GET" and path == "/api/status":
@@ -1185,6 +1305,8 @@ def start_telegram_loop() -> None:
 def main() -> None:
     host = os.environ.get("HOST", "0.0.0.0")
     port = int(os.environ.get("PORT", "8000"))
+    # চালু হওয়ার সময়ও একবার update টেনে নাও (ব্যর্থ হলে চুপচাপ এগিয়ে যাবে)
+    maybe_auto_update(force=True, timeout=10.0)
     start_telegram_loop()
     server = ThreadingHTTPServer((host, port), Handler)
     print("", flush=True)

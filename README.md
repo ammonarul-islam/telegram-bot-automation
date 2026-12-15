@@ -24,15 +24,27 @@ data/                      লগইন session, সেটিংস, আপল�
 
 Backend-ই frontend পেজটা `/` ঠিকানায় দেখায়, আর API থাকে `/api/`-এর নিচে। আলাদা করে frontend চালাতে হয় না।
 
+## দুইটা লিংক
+
+1. **GitHub Pages লিংক (মূল):** https://ammonarul-islam.github.io/telegram-bot-automation/
+   - HTML পেজটা আসে সরাসরি GitHub থেকে, তাই সবসময় সবচেয়ে নতুনটা পাবে — HTML বদলালে Termux-এ আর update করতে হবে না, শুধু পেজ refresh করলেই হবে।
+   - কিন্তু backend তোমার Termux-এই চলবে, তাই পেজ খোলার আগে Termux-এ backend চালু রাখতে হবে (নিচের command)। Backend বন্ধ থাকলে পেজে লেখা উঠবে Termux-এ backend চালু করতে।
+2. **Local লিংক (fallback):** http://127.0.0.1:8000
+   - HTML আর backend দুটোই Termux থেকে আসে। GitHub Pages কোনো কারণে না খুললে এইটা ব্যবহার করো।
+
+**GitHub Pages একবার চালু করা (শুধু প্রথমবার):** GitHub-এ repository খুলে **Settings → Pages → Build and deployment → Source: Deploy from a branch → Branch: `main` → Folder: `/ (root)` → Save**। একটু পরেই উপরের Pages লিংকটা চালু হয়ে যাবে।
+
 ## Termux-এ চালানো (ফোনে)
 
 Termux খুলে শুধু এই একটা command paste করে Enter দাও:
 
 ```bash
-cd ~/telegram-bot-automation && git pull && python3 backend/task.py
+cd ~/telegram-bot-automation && python3 backend/task.py
 ```
 
 তারপর এই লিংকে ক্লিক করলেই ওয়েবসাইটে ঢুকতে পারবে: http://127.0.0.1:8000
+
+**Auto-update:** ওয়েবসাইটের HTML/পেজ বদলালে আর Termux-এ `git pull` করতে হবে না। পেজ খোলার সময় (কাজ না চললে) backend নিজেই GitHub থেকে নতুন পেজ টেনে নেয় — শুধু পেজটা refresh করলেই নতুনটা আসবে। চালু হওয়ার সময়ও একবার নিজে update টেনে নেয়। শুধু backend-এর code (`backend/task.py`) বদলালে একবার Termux-এ `Ctrl+C` দিয়ে আবার চালাতে হবে। Auto-update বন্ধ করতে চাইলে `.env`-তে `AUTO_UPDATE=0` দাও।
 
 কোনো `.env` বদলাতে হবে না, কোনো পাসওয়ার্ড নেই — ওয়েবসাইট খুললেই সরাসরি Telegram login-এর পেজ আসবে। Backend শুধু Python-এর নিজের library, Telethon আর openpyxl ব্যবহার করে।
 

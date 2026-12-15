@@ -175,6 +175,14 @@ let dataset = null;
 let lastLogId = 0;
 let logLines = [];
 
+/* GitHub Pages থেকে খুললে HTML আসে GitHub থেকে (সবসময় নতুন), কিন্তু
+   backend চলে Termux-এ — তাই API যাবে 127.0.0.1:8000-তে।
+   Backend থেকেই খুললে (127.0.0.1/localhost) আগের মতো relative path। */
+const IS_PAGES = location.hostname.endsWith(".github.io")
+  || (location.protocol === "https:" && !["127.0.0.1","localhost"].includes(location.hostname));
+const API_BASE = IS_PAGES ? "http://127.0.0.1:8000" : "";
+const BACKEND_HINT = "Termux-এ backend চালু করো: cd ~/telegram-bot-automation && python3 backend/task.py — তারপর এই পেজটা refresh করো।";
+
 function esc(s){return String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));}
 function colLetter(i){ return "ABCD"[i] || String(i+1); }
 function pushLog(text){
@@ -190,7 +198,12 @@ async function api(path, options = {}){
     options.body = JSON.stringify(options.json);
     delete options.json;
   }
-  const res = await fetch(path, Object.assign({}, options, { headers }));
+  let res;
+  try{
+    res = await fetch(API_BASE + path, Object.assign({}, options, { headers }));
+  }catch(err){
+    throw new Error(IS_PAGES ? ("Backend-এ পৌঁছানো যাচ্ছে না। " + BACKEND_HINT) : "Backend-এ পৌঁছানো যাচ্ছে না — Termux-এ backend চালু আছে কিনা দেখো।");
+  }
   const data = await res.json().catch(() => ({}));
   if(!res.ok) throw new Error(data.detail || ("সমস্যা হয়েছে (" + res.status + ")"));
   return data;
@@ -380,7 +393,7 @@ $("stopBtn").addEventListener("click", async () => {
 });
 async function downloadResults(format){
   try{
-    const res = await fetch("/api/results/download?format=" + format);
+    const res = await fetch(API_BASE + "/api/results/download?format=" + format);
     if(!res.ok) throw new Error("রেজাল্ট ডাউনলোড করা যায়নি।");
     const blob = await res.blob();
     const a = document.createElement("a");
@@ -451,7 +464,10 @@ async function refreshStatus(){
     }
     if(s.dataset && s.dataset.filename) { dataset = s.dataset; showDataset(); }
     renderLive(s);
-  }catch(err){ /* backend বন্ধ থাকলে চুপচাপ আবার চেষ্টা হবে */ }
+  }catch(err){
+    if(IS_PAGES) $("telegramStatus").textContent = "⚠ " + BACKEND_HINT;
+    /* backend বন্ধ থাকলে চুপচাপ আবার চেষ্টা হবে */
+  }
 }
 async function pollLogs(){
   try{
