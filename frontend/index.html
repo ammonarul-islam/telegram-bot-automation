@@ -15,10 +15,16 @@
   .card.live{border:2px solid #16a34a}
   label{display:block;font-size:14px;color:#cbd5e1;margin:0 0 6px}
   input[type=text],input[type=number],input[type=password],input[type=file]{width:100%;background:#0f172a;color:#e2e8f0;border:1px solid #475569;border-radius:10px;padding:11px 12px;font-size:16px}
-  button{border:0;border-radius:10px;padding:11px 16px;font-size:15px;cursor:pointer;background:#2563eb;color:#fff}
+  button{border:0;border-radius:12px;padding:12px 16px;min-height:48px;font-size:15px;font-weight:600;cursor:pointer;background:#2563eb;color:#fff}
   button:active{transform:scale(.98)}
-  button:disabled{opacity:.45;cursor:not-allowed}
-  .green{background:#16a34a}.ghost{background:#334155}.danger{background:#b91c1c}
+  button:disabled{opacity:.4;cursor:not-allowed;filter:grayscale(.35)}
+  .green{background:linear-gradient(180deg,#22c55e,#16a34a)}.ghost{background:#334155}.danger{background:linear-gradient(180deg,#dc2626,#b91c1c)}
+  .run-grid{display:grid;grid-template-columns:repeat(6,1fr);gap:10px}
+  .run-grid button{width:100%;height:100%;min-height:54px;padding:12px 6px;font-size:16px;font-weight:700;line-height:1.25;white-space:normal}
+  .run-grid .span3{grid-column:span 3}
+  .run-grid .span2{grid-column:span 2;font-size:15px}
+  .run-grid .download{background:#334155;border:1px solid #475569}
+  .run-grid .clear{background:transparent;border:1px solid #475569;color:#cbd5e1}
   .row{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
   .grid{display:grid;grid-template-columns:1fr 1fr;gap:12px}
   @media(max-width:640px){.grid{grid-template-columns:1fr}}
@@ -166,15 +172,15 @@
 
   <div class="card">
     <h2>4. Run</h2>
-    <div class="row">
-      <button class="green" id="runBtn">▶ Start</button>
-      <button class="danger" id="stopBtn" disabled>■ Stop</button>
-      <button class="ghost" id="downloadTxt">Download TXT</button>
-      <button class="ghost" id="downloadCsv">Download CSV</button>
-      <button class="ghost" id="clearResults">Clear results</button>
+    <div class="run-grid">
+      <button class="green span3" id="runBtn">▶ Start</button>
+      <button class="danger span3" id="stopBtn" disabled>■ Stop</button>
+      <button class="download span2" id="downloadTxt">⬇ Download TXT</button>
+      <button class="download span2" id="downloadCsv">⬇ Download CSV</button>
+      <button class="clear span2" id="clearResults">Clear results</button>
     </div>
     <p class="hint warn" id="runWarn"></p>
-    <p class="hint">Results include the date with every entry.</p>
+    <p class="hint" id="runHint">Stop pauses here — Start resumes from the same spot. Results include the date with every entry.</p>
   </div>
 
   <div class="card live">
@@ -461,7 +467,7 @@ async function downloadResults(format){
 $("downloadTxt").addEventListener("click", () => downloadResults("txt"));
 $("downloadCsv").addEventListener("click", () => downloadResults("csv"));
 $("clearResults").addEventListener("click", async () => {
-  if(!confirm("Delete all previous results?")) return;
+  if(!confirm("Delete all previous results? Next Start will begin from the beginning.")) return;
   try{ pushLog((await api("/api/results/clear", { method:"POST", json:{} })).message); refreshStatus(); }
   catch(err){ pushLog(err.message); }
 });
@@ -471,7 +477,8 @@ function renderLive(s){
   const run = s.run || {};
   const running = !!run.running;
   const paused = running && !!run.paused;
-  $("liveDot").className = "dot" + (paused ? " paused" : running ? " on" : "");
+  const userPaused = !running && !!run.user_paused;
+  $("liveDot").className = "dot" + (paused || userPaused ? " paused" : running ? " on" : "");
   const banner = $("pausedBanner");
   if(paused){
     banner.textContent = `⏳ Bot asked to wait — paused for ${run.wait_remaining ?? 0} more seconds, then it will resume from where it stopped.`;
@@ -481,25 +488,33 @@ function renderLive(s){
     banner.className = "paused-banner";
   }
   $("runBtn").disabled = running;
-  $("stopBtn").disabled = !running;
+  $("runBtn").textContent = running ? "▶ Running…" : userPaused ? "▶ Resume" : "▶ Start";
+  $("stopBtn").disabled = !running || !!run.stop_requested;
+  $("stopBtn").textContent = running && run.stop_requested ? "■ Pausing…" : "■ Stop";
   const totalRows = run.total_rows || (dataset ? dataset.total_rows : 0) || 0;
   const totalMessages = run.total_messages || (totalRows ? totalRows * 7 : 0);
   const sent = run.sent || 0;
   if(paused){
     $("liveStatus").textContent = `⏳ Waiting — ${run.wait_remaining ?? 0} more seconds…`;
+  }else if(running && run.stop_requested){
+    $("liveStatus").textContent = "⏸ Pausing…";
   }else if(running){
     $("liveStatus").textContent = "▶ Running…";
+  }else if(userPaused){
+    $("liveStatus").textContent = `⏸ Paused at row ${run.resume_row ?? "?"}, ${run.resume_step_label || "next step"} — press Resume to continue from here.`;
   }else if(run.finished_at){
     $("liveStatus").textContent = `Finished (${run.finished_at}).` + (run.error ? " Problem: " + run.error : "");
   }else{
     $("liveStatus").textContent = "Not started yet.";
   }
   $("liveRow").textContent = totalRows
-    ? `${run.current_row || (running ? "…" : "—")} / ${totalRows}`
+    ? `${run.current_row || (userPaused ? run.resume_row : null) || (running ? "…" : "—")} / ${totalRows}`
     : "—";
   const stepLabel = run.current_step_label
     || (run.current_step ? STEP_LABELS[run.current_step - 1] || (run.current_step + " step") : "");
-  $("liveStep").textContent = running && stepLabel ? stepLabel : (running ? "Starting…" : "—");
+  $("liveStep").textContent = running && stepLabel ? stepLabel
+    : userPaused ? (run.resume_step_label || "—")
+    : (running ? "Starting…" : "—");
   $("liveSent").textContent = run.last_sent || "—";
   $("liveReply").textContent = run.last_reply
     ? run.last_reply + (run.last_reply_time ? `  (${run.last_reply_time})` : "")

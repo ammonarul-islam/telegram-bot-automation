@@ -63,6 +63,7 @@ DATA_DIR.mkdir(parents=True, exist_ok=True)
 CONFIG_FILE = DATA_DIR / "config.json"
 DATASET_FILE = DATA_DIR / "dataset.json"
 RESULTS_FILE = DATA_DIR / "results.json"
+RESUME_FILE = DATA_DIR / "resume.json"
 SESSION_PATH = DATA_DIR / "telegram"  # Telethon creates telegram.session
 
 
@@ -227,10 +228,94 @@ run_state: dict[str, Any] = {
     "wait_total": 0,
     "wait_message": "",
     "error": "",
+    # Stop = pause here; Start resumes from this exact position.
+    "user_paused": False,
+    "stop_requested": False,
+    "can_resume": False,
+    "resume_row": None,
+    "resume_step": None,
+    "resume_step_label": "",
 }
 run_task: asyncio.Task | None = None
 stop_requested = False
 run_context: dict[str, Any] = {"row": None, "step": None}
+
+# Resume position persisted to data/resume.json so even a backend
+# restart resumes where Stop paused. Shape:
+# {row, step} = 0-based NEXT row/step to send, phase "steps"|"final",
+# recorded = current step already sent+recorded (bot-wait resend must
+# not double-count), sent, dataset_key, last_message, last_label,
+# final_resend.
+resume_state: dict[str, Any] = read_json(RESUME_FILE, {}) or {}
+STEP_LABELS = ["Button 1", "Button 2", "Button 3",
+               "Column A", "Column B", "Column C", "Column D"]
+
+
+def dataset_key() -> str:
+    return "|".join([
+        str(dataset.get("filename") or ""),
+        str(dataset.get("uploaded_at") or ""),
+        str(len(dataset.get("rows", []))),
+    ])
+
+
+def sync_resume_status() -> None:
+    """Mirror resume_state into run_state for the status API/frontend."""
+    if resume_state:
+        row = int(resume_state.get("row", 0))
+        step = int(resume_state.get("step", 0))
+        run_state["can_resume"] = True
+        run_state["user_paused"] = not run_state["running"]
+        run_state["resume_row"] = row + 1
+        run_state["resume_step"] = step + 1
+        run_state["resume_step_label"] = (
+            "Final reply wait" if resume_state.get("phase") == "final"
+            else (STEP_LABELS[step] if step < len(STEP_LABELS) else f"Step {step + 1}")
+        )
+    else:
+        run_state["can_resume"] = False
+        run_state["user_paused"] = False
+        run_state["resume_row"] = None
+        run_state["resume_step"] = None
+        run_state["resume_step_label"] = ""
+
+
+def save_resume() -> None:
+    if resume_state:
+        write_json(RESUME_FILE, resume_state, private=True)
+    else:
+        try:
+            RESUME_FILE.unlink(missing_ok=True)
+        except OSError:
+            pass
+    sync_resume_status()
+
+
+def set_resume_position(row: int, step: int, recorded: bool = False,
+                        phase: str = "steps", final_resend: bool = False,
+                        last_message: str = "", last_label: str = "") -> None:
+    resume_state.clear()
+    resume_state.update({
+        "row": row, "step": step, "phase": phase, "recorded": recorded,
+        "sent": run_state.get("sent", 0), "dataset_key": dataset_key(),
+        "last_message": last_message, "last_label": last_label,
+        "final_resend": final_resend,
+    })
+    save_resume()
+
+
+def clear_resume() -> None:
+    resume_state.clear()
+    save_resume()
+
+
+# Restore a paused position from before a backend restart.
+if resume_state:
+    _rows = dataset.get("rows", [])
+    _data = _rows[1:] if dataset.get("has_header", True) and _rows else _rows
+    run_state["total_rows"] = len(_data)
+    run_state["sent"] = int(resume_state.get("sent", 0) or 0)
+    sync_resume_status()
 
 
 def add_log(message: str, level: str = "info") -> dict[str, Any]:
@@ -801,6 +886,11 @@ def upload(name: str, raw: bytes, has_header: bool) -> dict[str, Any]:
     write_json(DATASET_FILE, dataset, private=True)
     config["has_header"] = has_header
     save_config()
+    # A new file resets any pause position — next Start is fresh.
+    clear_resume()
+    if not run_state["running"]:
+        run_state.update({"sent": 0, "finished_at": None, "error": "",
+                          "total_rows": len(data_rows_for(has_header))})
     summary = dataset_summary()
     add_log(f"File uploaded: {name} — {summary['total_rows']} data rows.")
     return {"ok": True, "dataset": summary}
@@ -821,9 +911,18 @@ async def interruptible_sleep(seconds: float) -> None:
         await asyncio.sleep(min(0.5, end - time.monotonic()))
 
 
-async def run_workflow(bot: str, steps: list[dict[str, Any]], has_header: bool, reply_wait: float) -> None:
+async def run_workflow(bot: str, steps: list[dict[str, Any]], has_header: bool,
+                       reply_wait: float, resume: dict[str, Any] | None = None) -> None:
+    """Run rows x steps. Stop pauses at the exact position (persisted);
+    the next Start resumes there — completed steps are never re-sent,
+    a step the bot rejected with a wait reply is re-sent on resume."""
     global stop_requested
     rows = data_rows_for(has_header)
+    resuming = bool(resume)
+    start_row = int(resume.get("row", 0)) if resume else 0
+    start_step = int(resume.get("step", 0)) if resume else 0
+    start_phase = str(resume.get("phase", "steps")) if resume else "steps"
+    start_recorded = bool(resume.get("recorded")) if resume else False
     run_state.update(
         {
             "running": True,
@@ -834,26 +933,52 @@ async def run_workflow(bot: str, steps: list[dict[str, Any]], has_header: bool, 
             "current_step": None,
             "current_step_label": "",
             "total_messages": len(rows) * len(steps),
-            "sent": 0,
-            "last_sent": "",
-            "last_reply": "",
-            "last_reply_time": "",
+            "sent": int(resume.get("sent", 0) or 0) if resume else 0,
+            "last_sent": run_state.get("last_sent", "") if resume else "",
+            "last_reply": run_state.get("last_reply", "") if resume else "",
+            "last_reply_time": run_state.get("last_reply_time", "") if resume else "",
             "paused": False,
             "wait_remaining": 0,
             "wait_total": 0,
             "wait_message": "",
             "error": "",
+            "user_paused": False,
+            "stop_requested": False,
         }
     )
+    sync_resume_status()
     handler = None
     # bot wait instructions collect here: (time, seconds, reply text)
     pending_waits: deque[tuple[float, float, str]] = deque()
-    last_message = ""
-    last_label = ""
+    last_message = str(resume.get("last_message", "")) if resume else ""
+    last_label = str(resume.get("last_label", "")) if resume else ""
+    stopped = False
+    completed = False
+
+    def step_label_for(step_index: int, step: dict[str, Any]) -> str:
+        if step["type"] == "button":
+            return f"Button {step_index}"
+        return f"{col_letter(int(step.get('column', 0)))} column"
+
+    def advance(row_idx: int, step_idx: int) -> None:
+        """Persist the NEXT position after a finished/skipped step."""
+        nxt_row, nxt_step = row_idx, step_idx + 1
+        if nxt_step >= len(steps):
+            nxt_row, nxt_step = row_idx + 1, 0
+        if nxt_row >= len(rows):
+            if last_message and reply_wait > 0:
+                set_resume_position(len(rows) - 1, len(steps) - 1, recorded=True,
+                                    phase="final", final_resend=False,
+                                    last_message=last_message, last_label=last_label)
+            else:
+                clear_resume()
+        else:
+            set_resume_position(nxt_row, nxt_step, recorded=False,
+                                last_message=last_message, last_label=last_label)
+
     try:
         tg = await get_client()
         entity = await tg.get_entity(bot)
-        bot_id = getattr(entity, "id", None)
 
         async def on_reply(event: Any) -> None:
             text = (event.raw_text or "").strip()
@@ -879,7 +1004,14 @@ async def run_workflow(bot: str, steps: list[dict[str, Any]], has_header: bool, 
 
         handler = on_reply
         tg.add_event_handler(handler, events.NewMessage(from_users=entity))
-        add_log(f"Started: bot {bot}, {len(rows)} rows, {len(steps)} messages per row.")
+        if resuming and start_phase == "final":
+            add_log(f"Resumed: bot {bot}, final reply wait.")
+        elif resuming:
+            add_log(f"Resumed from row {start_row + 1}, step {start_step + 1} "
+                    f"({STEP_LABELS[start_step] if start_step < len(STEP_LABELS) else 'step'}): "
+                    f"bot {bot}, {len(rows)} rows.")
+        else:
+            add_log(f"Started: bot {bot}, {len(rows)} rows, {len(steps)} messages per row.")
 
         def consume_pending_wait() -> tuple[float, str] | None:
             if not pending_waits:
@@ -910,20 +1042,21 @@ async def run_workflow(bot: str, steps: list[dict[str, Any]], has_header: bool, 
             if not stop_requested:
                 add_log("Wait over — resuming from where it stopped.")
 
-        async def send_with_floodwait(message: str) -> bool:
-            """Send; on Telegram FloodWait, pause and resend the same message."""
+        async def send_with_floodwait(message: str) -> str:
+            """Send; on Telegram FloodWait, pause and resend the same message.
+            Returns "sent" | "stopped" (not sent) | "skipped"."""
             attempts = 0
             while not stop_requested:
                 try:
                     await tg.send_message(entity, message)
-                    return True
+                    return "sent"
                 except FloodWaitError as exc:
                     attempts += 1
                     if attempts > WAIT_MAX_RETRIES:
                         add_log("Telegram asked to wait too many times — message skipped.", "warning")
-                        return False
+                        return "skipped"
                     await pause_countdown(exc.seconds + 1, f"Telegram asked to wait: {exc.seconds} seconds")
-            return False
+            return "stopped"
 
         async def wait_window(seconds: float) -> bool:
             """Step wait; returns early if the bot says wait."""
@@ -937,98 +1070,204 @@ async def run_workflow(bot: str, steps: list[dict[str, Any]], has_header: bool, 
                 await asyncio.sleep(min(0.25, remaining))
             return bool(pending_waits)
 
-        for row_index, row in enumerate(rows, start=1):
-            if stop_requested:
-                break
-            run_state["current_row"] = row_index
-            add_log(f"— Row {row_index} started —")
-            for step_index, step in enumerate(steps, start=1):
-                if stop_requested:
-                    break
-                run_context.update({"row": row_index, "step": step_index})
-                if step["type"] == "button":
-                    step_label = f"Button {step_index}"
-                else:
-                    step_label = f"{col_letter(int(step.get('column', 0)))} column"
-                run_state["current_step"] = step_index
-                run_state["current_step_label"] = step_label
-                if step["type"] == "button":
-                    message = str(step.get("text", "")).strip()
-                else:
-                    column = int(step.get("column", 0))
-                    value = row[column] if column < len(row) else ""
-                    message = str(step.get("template", "{value}")).replace("{value}", str(value))
-                if not message.strip():
-                    add_log(f"Row {row_index}, step {step_index}: nothing to send, skipped.", "warning")
-                    continue
-                attempts = 0
-                recorded = False
-                while not stop_requested:
-                    pending = consume_pending_wait()
-                    if pending is not None:
-                        seconds, text = pending
-                        attempts += 1
-                        if attempts > WAIT_MAX_RETRIES:
-                            add_log(
-                                f"Row {row_index}, {step_label}: bot asked to wait too many times — step skipped.",
-                                "warning",
-                            )
-                            break
-                        await pause_countdown(seconds + 1, text)
-                        if stop_requested:
-                            break
-                        # after the pause the same step message is resent (below)
-                    if not await send_with_floodwait(message):
-                        break
-                    run_state["last_sent"] = message
-                    last_message = message
-                    last_label = step_label
-                    if not recorded:
-                        recorded = True
-                        run_state["sent"] += 1
-                        results.append(
-                            {
-                                "time": now_text(),
-                                "date": datetime.now().astimezone().strftime("%Y-%m-%d"),
-                                "row": row_index,
-                                "step": step_index,
-                                "type": step["type"],
-                                "sent": message,
-                                "reply": "",
-                            }
+        async def attempt_step(row_index: int, step_index: int, step: dict[str, Any],
+                               step_label: str, message: str, recorded: bool) -> str:
+            """One step incl. bot-wait pause+resend loop.
+            Returns "done" | "skipped" | "stop_resend" | "stop_next".
+            stop_resend: resume must re-send this step (not sent yet, or
+            bot rejected it with a wait reply). stop_next: step is sent
+            and accepted; resume continues with the next step."""
+            nonlocal last_message, last_label
+            attempts = 0
+            while not stop_requested:
+                pending = consume_pending_wait()
+                if pending is not None:
+                    seconds, text = pending
+                    attempts += 1
+                    if attempts > WAIT_MAX_RETRIES:
+                        add_log(
+                            f"Row {row_index}, {step_label}: bot asked to wait too many times — step skipped.",
+                            "warning",
                         )
-                        save_results()
-                        add_log(f"Row {row_index}, step {step_index} sent: {message[:300]}")
-                    else:
-                        add_log(f"Row {row_index}, {step_label} resent: {message[:300]}")
-                    # watch at least 2s to catch a bot wait reply
-                    window = max(float(step.get("wait", 0)), 2.0)
-                    if await wait_window(window):
-                        continue  # pause, then resend the same message
+                        return "skipped"
+                    await pause_countdown(seconds + 1, text)
+                    if stop_requested:
+                        set_resume_position(row_index - 1, step_index - 1, recorded=recorded,
+                                            last_message=last_message, last_label=last_label)
+                        return "stop_resend"
+                    # after the pause the same step message is resent (below)
+                outcome = await send_with_floodwait(message)
+                if outcome == "stopped":
+                    set_resume_position(row_index - 1, step_index - 1, recorded=recorded,
+                                        last_message=last_message, last_label=last_label)
+                    return "stop_resend"
+                if outcome == "skipped":
+                    return "skipped"
+                run_state["last_sent"] = message
+                last_message = message
+                last_label = step_label
+                if not recorded:
+                    recorded = True
+                    run_state["sent"] += 1
+                    results.append(
+                        {
+                            "time": now_text(),
+                            "date": datetime.now().astimezone().strftime("%Y-%m-%d"),
+                            "row": row_index,
+                            "step": step_index,
+                            "type": step["type"],
+                            "sent": message,
+                            "reply": "",
+                        }
+                    )
+                    save_results()
+                    add_log(f"Row {row_index}, step {step_index} sent: {message[:300]}")
+                else:
+                    add_log(f"Row {row_index}, {step_label} resent: {message[:300]}")
+                # watch at least 2s to catch a bot wait reply
+                window = max(float(step.get("wait", 0)), 2.0)
+                if await wait_window(window):
+                    if stop_requested:
+                        # bot rejected this step — resume re-sends it
+                        set_resume_position(row_index - 1, step_index - 1, recorded=True,
+                                            last_message=last_message, last_label=last_label)
+                        return "stop_resend"
+                    continue  # pause, then resend the same message
+                if stop_requested:
+                    return "stop_next"
+                return "done"
+            # Stop pressed before this step was (re)sent.
+            set_resume_position(row_index - 1, step_index - 1, recorded=recorded,
+                                last_message=last_message, last_label=last_label)
+            return "stop_resend"
+
+        if start_phase != "final":
+            for row_idx in range(start_row, len(rows)):
+                if stopped:
                     break
-        final_retries = 0
-        while not stop_requested and reply_wait > 0:
-            add_log(f"Waiting {reply_wait:g} seconds for the last reply…")
-            if not await wait_window(reply_wait):
-                break
-            pending = consume_pending_wait()
-            if pending is None or not last_message:
-                break
-            final_retries += 1
-            if final_retries > WAIT_MAX_RETRIES:
-                add_log("Bot asked to wait too many times — run finished.", "warning")
-                break
-            seconds, text = pending
-            await pause_countdown(seconds + 1, text)
-            if stop_requested:
-                break
-            if await send_with_floodwait(last_message):
-                run_state["last_sent"] = last_message
-                add_log(f"Last step ({last_label}) resent: {last_message[:300]}")
-        add_log("Stopped." if stop_requested else "All rows finished.")
+                row = rows[row_idx]
+                row_index = row_idx + 1
+                run_state["current_row"] = row_index
+                if not (resuming and row_idx == start_row and start_step > 0):
+                    add_log(f"— Row {row_index} started —")
+                first_step = start_step if row_idx == start_row else 0
+                for step_idx in range(first_step, len(steps)):
+                    step = steps[step_idx]
+                    step_index = step_idx + 1
+                    if stop_requested:
+                        set_resume_position(row_idx, step_idx,
+                                            recorded=start_recorded if (row_idx == start_row and step_idx == start_step) else False,
+                                            last_message=last_message, last_label=last_label)
+                        stopped = True
+                        break
+                    run_context.update({"row": row_index, "step": step_index})
+                    step_label = step_label_for(step_index, step)
+                    run_state["current_step"] = step_index
+                    run_state["current_step_label"] = step_label
+                    if step["type"] == "button":
+                        message = str(step.get("text", "")).strip()
+                    else:
+                        column = int(step.get("column", 0))
+                        value = row[column] if column < len(row) else ""
+                        message = str(step.get("template", "{value}")).replace("{value}", str(value))
+                    recorded = start_recorded if (row_idx == start_row and step_idx == start_step) else False
+                    # Persist current position before sending, so a crash
+                    # or Stop here resumes at exactly this step.
+                    set_resume_position(row_idx, step_idx, recorded=recorded,
+                                        last_message=last_message, last_label=last_label)
+                    if not message.strip():
+                        add_log(f"Row {row_index}, step {step_index}: nothing to send, skipped.", "warning")
+                        advance(row_idx, step_idx)
+                        continue
+                    outcome = await attempt_step(row_index, step_index, step,
+                                                 step_label, message, recorded)
+                    if outcome in ("done", "skipped"):
+                        advance(row_idx, step_idx)
+                    elif outcome == "stop_next":
+                        advance(row_idx, step_idx)
+                        stopped = True
+                        break
+                    else:  # stop_resend — position already persisted
+                        stopped = True
+                        break
+
+        if not stopped:
+            # Final reply wait (also the entry point when resuming phase=final).
+            need_resend = bool(resume and resume.get("final_resend") and last_message)
+            final_retries = 0
+            while reply_wait > 0 or need_resend:
+                if stop_requested:
+                    if pending_waits or need_resend:
+                        set_resume_position(len(rows) - 1, len(steps) - 1, recorded=True,
+                                            phase="final", final_resend=True,
+                                            last_message=last_message, last_label=last_label)
+                    else:
+                        clear_resume()
+                        completed = True
+                    stopped = not completed
+                    break
+                if need_resend:
+                    outcome = await send_with_floodwait(last_message)
+                    if outcome == "stopped":
+                        set_resume_position(len(rows) - 1, len(steps) - 1, recorded=True,
+                                            phase="final", final_resend=True,
+                                            last_message=last_message, last_label=last_label)
+                        stopped = True
+                        break
+                    need_resend = False
+                    if outcome == "sent":
+                        run_state["last_sent"] = last_message
+                        add_log(f"Last step ({last_label}) resent: {last_message[:300]}")
+                    if reply_wait <= 0:
+                        break
+                add_log(f"Waiting {reply_wait:g} seconds for the last reply…")
+                run_context.update({"row": len(rows), "step": len(steps)})
+                if not await wait_window(reply_wait):
+                    if stop_requested:
+                        # Stopped during final wait, no wait instruction:
+                        # everything was sent — run is complete.
+                        clear_resume()
+                        completed = True
+                    break
+                pending = consume_pending_wait()
+                if pending is None or not last_message:
+                    if stop_requested:
+                        set_resume_position(len(rows) - 1, len(steps) - 1, recorded=True,
+                                            phase="final", final_resend=bool(last_message),
+                                            last_message=last_message, last_label=last_label)
+                        stopped = True
+                    break
+                final_retries += 1
+                if final_retries > WAIT_MAX_RETRIES:
+                    add_log("Bot asked to wait too many times — run finished.", "warning")
+                    break
+                seconds, text = pending
+                await pause_countdown(seconds + 1, text)
+                if stop_requested:
+                    set_resume_position(len(rows) - 1, len(steps) - 1, recorded=True,
+                                        phase="final", final_resend=True,
+                                        last_message=last_message, last_label=last_label)
+                    stopped = True
+                    break
+                need_resend = True
+            if not stopped:
+                completed = True
+                clear_resume()
+
+        if stopped and resume_state:
+            add_log(
+                f"⏸ Paused at row {run_state.get('resume_row')}, "
+                f"{run_state.get('resume_step_label') or 'next step'} — "
+                "press Resume to continue from here.",
+                "warning",
+            )
+        elif completed:
+            add_log("All rows finished.")
     except Exception as exc:
         run_state["error"] = str(exc)
         add_log(f"Run problem: {exc}", "error")
+        # Position was persisted before the current step, so Resume
+        # retries from there instead of restarting.
     finally:
         if handler is not None and client is not None:
             try:
@@ -1038,7 +1277,7 @@ async def run_workflow(bot: str, steps: list[dict[str, Any]], has_header: bool, 
         run_state.update(
             {
                 "running": False,
-                "finished_at": now_text(),
+                "finished_at": now_text() if completed or run_state["error"] else None,
                 "current_row": None,
                 "current_step": None,
                 "current_step_label": "",
@@ -1046,8 +1285,10 @@ async def run_workflow(bot: str, steps: list[dict[str, Any]], has_header: bool, 
                 "wait_remaining": 0,
                 "wait_total": 0,
                 "wait_message": "",
+                "stop_requested": False,
             }
         )
+        sync_resume_status()
         run_context.update({"row": None, "step": None})
 
 
@@ -1070,18 +1311,40 @@ async def start_run(payload: dict[str, Any]) -> dict[str, Any]:
         raise ApiError(status_code=400, detail="Not logged in to Telegram. Login first.")
     config.update({"bot": bot, "steps": steps, "has_header": has_header})
     save_config()
+    # Resume exactly where Stop paused — unless the file changed since.
+    resume = None
+    if resume_state:
+        rows = data_rows_for(has_header)
+        valid = (
+            resume_state.get("dataset_key") == dataset_key()
+            and 0 <= int(resume_state.get("row", 0)) < len(rows)
+            and 0 <= int(resume_state.get("step", 0)) < len(steps)
+        )
+        if valid:
+            resume = dict(resume_state)
+        else:
+            clear_resume()
+            add_log("Saved pause position no longer matches the file — starting from the beginning.", "warning")
     stop_requested = False
     run_task = asyncio.create_task(
-        run_workflow(bot, steps, has_header, max(0.0, min(float(reply_wait), 300)))
+        run_workflow(bot, steps, has_header, max(0.0, min(float(reply_wait), 300)), resume=resume)
     )
-    return {"ok": True, "message": "Started.", "run": run_state}
+    if resume:
+        message = (f"Resuming from row {int(resume.get('row', 0)) + 1}, "
+                   f"{run_state.get('resume_step_label') or 'next step'}.")
+    else:
+        message = "Started."
+    return {"ok": True, "message": message, "run": run_state}
 
 
 def stop_run() -> dict[str, Any]:
     global stop_requested
+    if not run_state["running"]:
+        return {"ok": True, "message": "Nothing is running.", "run": run_state}
     stop_requested = True
-    add_log("Stop pressed — will stop after the current wait.", "warning")
-    return {"ok": True, "message": "Stop requested.", "run": run_state}
+    run_state["stop_requested"] = True
+    add_log("Stop pressed — pausing here. Press Resume to continue from this exact spot.", "warning")
+    return {"ok": True, "message": "Pausing… press Resume to continue from here.", "run": run_state}
 
 
 def get_logs(since: int = 0) -> dict[str, Any]:
@@ -1099,7 +1362,11 @@ def clear_results() -> dict[str, Any]:
         raise ApiError(status_code=400, detail="A run is active — stop it first.")
     results.clear()
     save_results()
-    return {"ok": True, "message": "Previous results cleared."}
+    # Clearing results also resets the pause position — next Start is fresh.
+    clear_resume()
+    run_state.update({"sent": 0, "finished_at": None, "error": "",
+                      "last_sent": "", "last_reply": "", "last_reply_time": ""})
+    return {"ok": True, "message": "Previous results cleared. Next Start begins from the beginning."}
 
 
 def download_results(format: str = "txt") -> tuple[bytes, str, str]:
