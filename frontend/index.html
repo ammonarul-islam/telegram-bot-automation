@@ -1,12 +1,12 @@
 <!doctype html>
-<html lang="bn">
+<html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Telegram বট অটোমেশন</title>
+<title>Telegram Bot Automation</title>
 <style>
   *{box-sizing:border-box}
-  body{font-family:system-ui,-apple-system,"Noto Sans Bengali",sans-serif;margin:0;background:#0f172a;color:#e2e8f0;overflow-x:hidden}
+  body{font-family:system-ui,-apple-system,sans-serif;margin:0;background:#0f172a;color:#e2e8f0;overflow-x:hidden}
   main{max-width:880px;width:100%;margin:0 auto;padding:24px 16px 48px}
   h1{font-size:24px;margin:0 0 6px}
   h2{font-size:18px;margin:0 0 12px}
@@ -53,11 +53,11 @@
 </head>
 <body>
 <main>
-  <h1>Telegram বট অটোমেশন</h1>
+  <h1>Telegram Bot Automation</h1>
 
   <div class="card">
-    <h2>১. Telegram লগইন (একবারই)</h2>
-    <p class="status" id="telegramStatus">অবস্থা দেখা হচ্ছে…</p>
+    <h2>1. Telegram Login (one time)</h2>
+    <p class="status" id="telegramStatus">Checking status…</p>
     <div class="grid">
       <div>
         <label for="apiId">API ID</label>
@@ -70,98 +70,98 @@
       </div>
     </div>
     <div style="height:10px"></div>
-    <label for="phone">ফোন নম্বর (দেশের কোডসহ)</label>
-    <input type="text" id="phone" placeholder="+8801... বা +33...">
+    <label for="phone">Phone number (with country code)</label>
+    <input type="text" id="phone" placeholder="+8801... or +33...">
     <div style="height:10px"></div>
     <div class="row">
-      <button id="sendCode">OTP পাঠাও</button>
-      <button class="ghost" id="logout">লগআউট / অ্যাকাউন্ট বদলাও</button>
+      <button id="sendCode">Send OTP</button>
+      <button class="ghost" id="logout">Logout / Change account</button>
     </div>
     <div style="height:14px"></div>
     <div class="grid">
       <div>
-        <label for="otp">OTP কোড</label>
-        <input type="text" id="otp" inputmode="numeric" autocomplete="one-time-code" placeholder="Telegram-এ আসা কোড">
+        <label for="otp">OTP code</label>
+        <input type="text" id="otp" inputmode="numeric" autocomplete="one-time-code" placeholder="Code from Telegram">
       </div>
       <div>
-        <label for="twoFa">2FA পাসওয়ার্ড (থাকলে)</label>
-        <input type="password" id="twoFa" autocomplete="off" placeholder="শুধু 2FA থাকলে">
+        <label for="twoFa">2FA password (if any)</label>
+        <input type="password" id="twoFa" autocomplete="off" placeholder="Only if 2FA is on">
       </div>
     </div>
     <div style="height:10px"></div>
-    <button class="green" id="verify">লগইন করো</button>
-    <p class="hint">প্রথমবার একটা অ্যাকাউন্ট লগইন করলেই হবে, session backend-এ সেভ থাকবে — পরে আর লগইন লাগবে না। API hash, OTP বা 2FA পাসওয়ার্ড চ্যাটে পাঠিও না, শুধু এই পেজেই দাও।</p>
+    <button class="green" id="verify">Login</button>
+    <p class="hint">Login once — the session is saved in the backend. Never send your API hash, OTP or 2FA password in chat.</p>
     <p class="hint" id="loginInfo"></p>
   </div>
 
   <div class="card">
-    <h2>২. বট আর Excel ফাইল</h2>
-    <label for="bot">বটের username</label>
+    <h2>2. Bot and Excel File</h2>
+    <label for="bot">Bot username</label>
     <input type="text" id="bot" placeholder="@botname">
     <div style="height:14px"></div>
-    <label for="file">Excel (.xlsx) / CSV ফাইল</label>
+    <label for="file">Excel (.xlsx) / CSV file</label>
     <input type="file" id="file" accept=".xlsx,.csv">
     <div style="height:10px"></div>
-    <label class="toggle"><input type="checkbox" id="hasHeader" checked> ফাইলের প্রথম সারি কলামের নাম (header), ডেটা শুরু দ্বিতীয় সারি থেকে</label>
-    <p class="hint" id="fileInfo">ফাইল আপলোড করলে A, B, C, D কলামের পাশে কলামের নামও দেখাবে।</p>
+    <label class="toggle"><input type="checkbox" id="hasHeader" checked> First row is the header, data starts from the second row</label>
+    <p class="hint" id="fileInfo">Upload a file to see columns A, B, C, D.</p>
     <div id="preview"></div>
   </div>
 
   <div class="card">
-    <h2>৩. তিনটা বাটনের নাম লেখো</h2>
-    <p class="hint" style="margin:0 0 12px">বাটনের নাম হুবহু লেখো — এই নামটাই বটে paste করে পাঠাবে, ক্লিক লাগবে না।</p>
-    <label for="btn1">১ নম্বর বাটন (First button)</label>
-    <input type="text" id="btn1" placeholder="১ নম্বর বাটনের নাম">
+    <h2>3. Button Names</h2>
+    <p class="hint" style="margin:0 0 12px">Write the exact button names — they will be sent as messages.</p>
+    <label for="btn1">Button 1</label>
+    <input type="text" id="btn1" placeholder="Button 1 name">
     <div style="height:10px"></div>
-    <label for="btn2">২ নম্বর বাটন</label>
-    <input type="text" id="btn2" placeholder="২ নম্বর বাটনের নাম">
+    <label for="btn2">Button 2</label>
+    <input type="text" id="btn2" placeholder="Button 2 name">
     <div style="height:10px"></div>
-    <label for="btn3">৩ নম্বর বাটন</label>
-    <input type="text" id="btn3" placeholder="৩ নম্বর বাটনের নাম">
+    <label for="btn3">Button 3</label>
+    <input type="text" id="btn3" placeholder="Button 3 name">
     <div style="height:14px"></div>
-    <label>তারপর Excel থেকে এই ক্রমেই যাবে</label>
+    <label>Then from Excel, in this order</label>
     <div class="flow">
-      <span class="chip">১ বাটন</span><span class="arrow">→</span>
-      <span class="chip">২ বাটন</span><span class="arrow">→</span>
-      <span class="chip">৩ বাটন</span><span class="arrow">→</span>
-      <span class="chip excel">A কলাম</span><span class="arrow">→</span>
-      <span class="chip excel">B কলাম</span><span class="arrow">→</span>
-      <span class="chip excel">C কলাম</span><span class="arrow">→</span>
-      <span class="chip excel">D কলাম</span><span class="arrow">↺ পরের সারি</span>
+      <span class="chip">Button 1</span><span class="arrow">→</span>
+      <span class="chip">Button 2</span><span class="arrow">→</span>
+      <span class="chip">Button 3</span><span class="arrow">→</span>
+      <span class="chip excel">Column A</span><span class="arrow">→</span>
+      <span class="chip excel">Column B</span><span class="arrow">→</span>
+      <span class="chip excel">Column C</span><span class="arrow">→</span>
+      <span class="chip excel">Column D</span><span class="arrow">↺ Next row</span>
     </div>
     <div style="height:6px"></div>
-    <label for="wait">প্রতিটা মেসেজ পাঠানোর পর কত সেকেন্ড অপেক্ষা করবে?</label>
+    <label for="wait">Wait after each message (seconds)</label>
     <input type="number" id="wait" min="0" step="1" value="2">
-    <p class="hint" id="saveInfo">বাটনের নাম এই ব্রাউজারেই auto-save হবে — পেজ বন্ধ করে আবার খুললেও হারাবে না।</p>
+    <p class="hint" id="saveInfo">Button names auto-save in this browser.</p>
   </div>
 
   <div class="card">
-    <h2>৪. কাজ চালাও</h2>
+    <h2>4. Run</h2>
     <div class="row">
-      <button class="green" id="runBtn">▶ কাজ শুরু করো</button>
+      <button class="green" id="runBtn">▶ Start</button>
       <button class="danger" id="stopBtn" disabled>■ Stop</button>
-      <button class="ghost" id="downloadTxt">রেজাল্ট TXT ডাউনলোড</button>
-      <button class="ghost" id="downloadCsv">রেজাল্ট CSV ডাউনলোড</button>
-      <button class="ghost" id="clearResults">আগের রেজাল্ট মোছো</button>
+      <button class="ghost" id="downloadTxt">Download TXT</button>
+      <button class="ghost" id="downloadCsv">Download CSV</button>
+      <button class="ghost" id="clearResults">Clear results</button>
     </div>
     <p class="hint warn" id="runWarn"></p>
-    <p class="hint">রেজাল্ট ফাইলে প্রতিটা এন্ট্রির পাশে তারিখ থাকবে। বটের রিপ্লাইও তারিখ-সময়সহ ধরা হবে।</p>
+    <p class="hint">Results include the date with every entry.</p>
   </div>
 
   <div class="card live">
-    <h2><span class="dot" id="liveDot"></span>লাইভ — এখন কী হচ্ছে</h2>
-    <p class="status" id="liveStatus">কাজ এখনো শুরু হয়নি।</p>
+    <h2><span class="dot" id="liveDot"></span>Live</h2>
+    <p class="status" id="liveStatus">Not started yet.</p>
     <div class="paused-banner" id="pausedBanner"></div>
     <div class="live-grid">
-      <div class="live-box"><div class="k">চলতি সারি</div><div class="v" id="liveRow">—</div></div>
-      <div class="live-box"><div class="k">চলতি ধাপ</div><div class="v" id="liveStep">—</div></div>
-      <div class="live-box"><div class="k">সবশেষে পাঠানো হয়েছে</div><div class="v small" id="liveSent">—</div></div>
-      <div class="live-box"><div class="k">বটের সবশেষ রিপ্লাই</div><div class="v small" id="liveReply">—</div></div>
+      <div class="live-box"><div class="k">Current row</div><div class="v" id="liveRow">—</div></div>
+      <div class="live-box"><div class="k">Current step</div><div class="v" id="liveStep">—</div></div>
+      <div class="live-box"><div class="k">Last sent</div><div class="v small" id="liveSent">—</div></div>
+      <div class="live-box"><div class="k">Last bot reply</div><div class="v small" id="liveReply">—</div></div>
     </div>
     <div class="bar"><div id="liveBar"></div></div>
-    <p class="hint" id="liveProgress">পাঠানো হয়েছে ০টি মেসেজ।</p>
-    <label>লাইভ লগ</label>
-    <pre id="log">এখনো কিছু হয়নি।</pre>
+    <p class="hint" id="liveProgress">Sent 0 messages.</p>
+    <label>Live log</label>
+    <pre id="log">Nothing yet.</pre>
   </div>
 </main>
 
@@ -169,18 +169,18 @@
 const $ = id => document.getElementById(id);
 const STORAGE_KEY = "telegram-bot-fixed-v3";
 const OLD_STORAGE_KEY = "telegram-bot-workflow-v2";
-const STEP_LABELS = ["১ নম্বর বাটন","২ নম্বর বাটন","৩ নম্বর বাটন","A কলাম","B কলাম","C কলাম","D কলাম"];
+const STEP_LABELS = ["Button 1","Button 2","Button 3","Column A","Column B","Column C","Column D"];
 let dataset = null;
 let lastLogId = 0;
 let logLines = [];
 
-/* GitHub Pages থেকে খুললে HTML আসে GitHub থেকে (সবসময় নতুন), কিন্তু
-   backend চলে Termux-এ — তাই API যাবে 127.0.0.1:8000-তে।
-   Backend থেকেই খুললে (127.0.0.1/localhost) আগের মতো relative path। */
+/* On GitHub Pages the HTML comes from GitHub, but the backend runs
+   in Termux — so API calls go to 127.0.0.1:8000. When served by the
+   backend itself (127.0.0.1/localhost), relative paths are used. */
 const IS_PAGES = location.hostname.endsWith(".github.io")
   || (location.protocol === "https:" && !["127.0.0.1","localhost"].includes(location.hostname));
 const API_BASE = IS_PAGES ? "http://127.0.0.1:8000" : "";
-const BACKEND_HINT = "Termux-এ backend চালু করো: cd ~/telegram-bot-automation && python3 backend/task.py — তারপর এই পেজটা refresh করো।";
+const BACKEND_HINT = "Start the backend in Termux: cd ~/telegram-bot-automation && python3 backend/task.py — then refresh this page.";
 
 function esc(s){return String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));}
 function colLetter(i){ return "ABCD"[i] || String(i+1); }
@@ -201,10 +201,10 @@ async function api(path, options = {}){
   try{
     res = await fetch(API_BASE + path, Object.assign({}, options, { headers }));
   }catch(err){
-    throw new Error(IS_PAGES ? ("Backend-এ পৌঁছানো যাচ্ছে না। " + BACKEND_HINT) : "Backend-এ পৌঁছানো যাচ্ছে না — Termux-এ backend চালু আছে কিনা দেখো।");
+    throw new Error(IS_PAGES ? ("Cannot reach the backend. " + BACKEND_HINT) : "Cannot reach the backend — check that it is running in Termux.");
   }
   const data = await res.json().catch(() => ({}));
-  if(!res.ok) throw new Error(data.detail || ("সমস্যা হয়েছে (" + res.status + ")"));
+  if(!res.ok) throw new Error(data.detail || ("Something went wrong (" + res.status + ")"));
   return data;
 }
 
@@ -239,7 +239,7 @@ function saveSettings(){
       btn1:$("btn1").value, btn2:$("btn2").value, btn3:$("btn3").value,
       wait:$("wait").value
     }));
-    $("saveInfo").textContent = "বাটনের নাম auto-save হয়েছে এই ব্রাউজারে — পেজ বন্ধ করে আবার খুললেও থেকে যাবে।";
+    $("saveInfo").textContent = "Button names auto-saved in this browser.";
   }catch(e){}
 }
 function loadSettings(){
@@ -269,15 +269,15 @@ $("hasHeader").addEventListener("change", saveSettings);
 /* ---------- dataset preview ---------- */
 function showDataset(){
   if(!dataset || !dataset.filename){
-    $("fileInfo").textContent = "ফাইল আপলোড করলে A, B, C, D কলামের পাশে কলামের নামও দেখাবে।";
+    $("fileInfo").textContent = "Upload a file to see columns A, B, C, D.";
     $("preview").innerHTML = "";
     return;
   }
-  $("fileInfo").textContent = `ফাইল: ${dataset.filename} — ডেটার ${dataset.total_rows}টি সারি, আপলোড: ${dataset.uploaded_at || ""}`;
+  $("fileInfo").textContent = `File: ${dataset.filename} — ${dataset.total_rows} data rows, uploaded: ${dataset.uploaded_at || ""}`;
   const width = Math.min(dataset.width || 0, 4);
   const th = Array.from({length:width},(_,i)=>{
     const name = dataset.columns && dataset.columns[i] ? dataset.columns[i].name : "";
-    return `<th>${colLetter(i)} কলাম${name ? " — " + esc(name) : ""}</th>`;
+    return `<th>${colLetter(i)} column${name ? " — " + esc(name) : ""}</th>`;
   }).join("");
   const body = (dataset.preview_rows || []).slice(0,3).map(r =>
     "<tr>" + Array.from({length:width},(_,i)=>`<td>${esc(r[i] ?? "")}</td>`).join("") + "</tr>").join("");
@@ -290,11 +290,11 @@ $("file").addEventListener("change", async e => {
   form.append("file", file);
   form.append("has_header", $("hasHeader").checked ? "true" : "false");
   try{
-    $("fileInfo").textContent = "ফাইল আপলোড হচ্ছে…";
+    $("fileInfo").textContent = "Uploading file…";
     const data = await api("/api/upload", { method:"POST", body:form });
     dataset = data.dataset;
     showDataset();
-    pushLog(`ফাইল আপলোড হয়েছে: ${dataset.filename}, ডেটার ${dataset.total_rows}টি সারি।`);
+    pushLog(`File uploaded: ${dataset.filename}, ${dataset.total_rows} data rows.`);
   }catch(err){ $("fileInfo").textContent = err.message; }
   e.target.value = "";
 });
@@ -309,24 +309,24 @@ async function saveConfigToBackend(){
     steps: buildSteps(),
     has_header: $("hasHeader").checked
   }});
-  if(data.config.api_hash_set) $("apiHashHint").textContent = "API hash backend-এ সেভ আছে — আবার দেওয়ার দরকার নেই, বদলাতে চাইলেই শুধু নতুনটা লেখো।";
+  if(data.config.api_hash_set) $("apiHashHint").textContent = "API hash is saved in the backend — only type a new one to change it.";
   return data;
 }
 
 /* ---------- Telegram login ---------- */
 function telegramStateText(state, masked){
   return {
-    authorized: "✅ Telegram লগইন করা আছে" + (masked ? " (" + masked + ")" : "") + " — আবার লগইন লাগবে না।",
-    awaiting_code: "📩 OTP পাঠানো হয়েছে — কোড বসিয়ে লগইন করো।",
-    awaiting_2fa: "🔐 2FA পাসওয়ার্ড লাগবে — বসিয়ে আবার লগইন চাপো।",
-    disconnected: "Telegram লগইন করা নেই।",
-    not_configured: "Telegram লগইন করা নেই — API ID, API hash আর ফোন নম্বর দাও।",
-    error: "Telegram-এ সমস্যা হয়েছে — নিচের লগ দেখো।"
+    authorized: "✅ Telegram logged in" + (masked ? " (" + masked + ")" : "") + " — no need to login again.",
+    awaiting_code: "📩 OTP sent — enter the code and login.",
+    awaiting_2fa: "🔐 2FA password needed — enter it and press Login again.",
+    disconnected: "Not logged in to Telegram.",
+    not_configured: "Not logged in — enter API ID, API hash and phone number.",
+    error: "Telegram problem — see the log below."
   }[state] || state;
 }
 $("sendCode").addEventListener("click", async () => {
   try{
-    $("loginInfo").textContent = "OTP পাঠানো হচ্ছে…";
+    $("loginInfo").textContent = "Sending OTP…";
     const data = await api("/api/telegram/send-code", { method:"POST", json:{
       api_id: Number($("apiId").value),
       api_hash: $("apiHash").value.trim(),
@@ -349,7 +349,7 @@ $("verify").addEventListener("click", async () => {
   }catch(err){ $("loginInfo").textContent = err.message; }
 });
 $("logout").addEventListener("click", async () => {
-  if(!confirm("Telegram লগআউট করবে? তারপর অন্য অ্যাকাউন্ট লগইন করা যাবে।")) return;
+  if(!confirm("Logout from Telegram? You can then login with another account.")) return;
   try{
     const data = await api("/api/telegram/logout", { method:"POST", json:{ clear_credentials:false } });
     $("loginInfo").textContent = data.message;
@@ -360,18 +360,18 @@ $("logout").addEventListener("click", async () => {
 /* ---------- run / stop / results ---------- */
 function validateBeforeRun(){
   const problems = [];
-  if(!$("bot").value.trim()) problems.push("বটের username দেওয়া হয়নি।");
-  if(!$("btn1").value.trim()) problems.push("১ নম্বর বাটনের নাম ফাঁকা আছে।");
-  if(!$("btn2").value.trim()) problems.push("২ নম্বর বাটনের নাম ফাঁকা আছে।");
-  if(!$("btn3").value.trim()) problems.push("৩ নম্বর বাটনের নাম ফাঁকা আছে।");
-  if(!dataset || !dataset.filename || !dataset.total_rows) problems.push("আগে Excel/CSV ফাইল আপলোড করো।");
+  if(!$("bot").value.trim()) problems.push("Bot username is empty.");
+  if(!$("btn1").value.trim()) problems.push("Button 1 name is empty.");
+  if(!$("btn2").value.trim()) problems.push("Button 2 name is empty.");
+  if(!$("btn3").value.trim()) problems.push("Button 3 name is empty.");
+  if(!dataset || !dataset.filename || !dataset.total_rows) problems.push("Upload an Excel/CSV file first.");
   return problems;
 }
 $("runBtn").addEventListener("click", async () => {
   const problems = validateBeforeRun();
   if(problems.length){
     $("runWarn").textContent = "⚠ " + problems.join(" ");
-    pushLog("কাজ শুরু করা যায়নি: " + problems.join(" "));
+    pushLog("Could not start: " + problems.join(" "));
     return;
   }
   $("runWarn").textContent = "";
@@ -393,7 +393,7 @@ $("stopBtn").addEventListener("click", async () => {
 async function downloadResults(format){
   try{
     const res = await fetch(API_BASE + "/api/results/download?format=" + format);
-    if(!res.ok) throw new Error("রেজাল্ট ডাউনলোড করা যায়নি।");
+    if(!res.ok) throw new Error("Could not download results.");
     const blob = await res.blob();
     const a = document.createElement("a");
     a.href = URL.createObjectURL(blob);
@@ -405,7 +405,7 @@ async function downloadResults(format){
 $("downloadTxt").addEventListener("click", () => downloadResults("txt"));
 $("downloadCsv").addEventListener("click", () => downloadResults("csv"));
 $("clearResults").addEventListener("click", async () => {
-  if(!confirm("আগের সব রেজাল্ট মুছে ফেলবে?")) return;
+  if(!confirm("Delete all previous results?")) return;
   try{ pushLog((await api("/api/results/clear", { method:"POST", json:{} })).message); refreshStatus(); }
   catch(err){ pushLog(err.message); }
 });
@@ -418,7 +418,7 @@ function renderLive(s){
   $("liveDot").className = "dot" + (paused ? " paused" : running ? " on" : "");
   const banner = $("pausedBanner");
   if(paused){
-    banner.textContent = `⏳ বট অপেক্ষা করতে বলেছে — আর ${run.wait_remaining ?? 0} সেকেন্ড বন্ধ থাকবে, তারপর যেখান থেকে থেমেছিল সেখান থেকেই আবার শুরু হবে।`;
+    banner.textContent = `⏳ Bot asked to wait — paused for ${run.wait_remaining ?? 0} more seconds, then it will resume from where it stopped.`;
     banner.className = "paused-banner show";
   }else{
     banner.textContent = "";
@@ -430,20 +430,20 @@ function renderLive(s){
   const totalMessages = run.total_messages || (totalRows ? totalRows * 7 : 0);
   const sent = run.sent || 0;
   if(paused){
-    $("liveStatus").textContent = `⏳ অপেক্ষা চলছে — আর ${run.wait_remaining ?? 0} সেকেন্ড…`;
+    $("liveStatus").textContent = `⏳ Waiting — ${run.wait_remaining ?? 0} more seconds…`;
   }else if(running){
-    $("liveStatus").textContent = "▶ কাজ চলছে…";
+    $("liveStatus").textContent = "▶ Running…";
   }else if(run.finished_at){
-    $("liveStatus").textContent = `কাজ শেষ (${run.finished_at})।` + (run.error ? " সমস্যা: " + run.error : "");
+    $("liveStatus").textContent = `Finished (${run.finished_at}).` + (run.error ? " Problem: " + run.error : "");
   }else{
-    $("liveStatus").textContent = "কাজ এখনো শুরু হয়নি।";
+    $("liveStatus").textContent = "Not started yet.";
   }
   $("liveRow").textContent = totalRows
-    ? `${run.current_row || (running ? "…" : "—")} / ${totalRows} নম্বর সারি`
+    ? `${run.current_row || (running ? "…" : "—")} / ${totalRows}`
     : "—";
   const stepLabel = run.current_step_label
-    || (run.current_step ? STEP_LABELS[run.current_step - 1] || (run.current_step + " নম্বর ধাপ") : "");
-  $("liveStep").textContent = running && stepLabel ? stepLabel : (running ? "শুরু হচ্ছে…" : "—");
+    || (run.current_step ? STEP_LABELS[run.current_step - 1] || (run.current_step + " step") : "");
+  $("liveStep").textContent = running && stepLabel ? stepLabel : (running ? "Starting…" : "—");
   $("liveSent").textContent = run.last_sent || "—";
   $("liveReply").textContent = run.last_reply
     ? run.last_reply + (run.last_reply_time ? `  (${run.last_reply_time})` : "")
@@ -451,8 +451,8 @@ function renderLive(s){
   const pct = totalMessages ? Math.min(100, Math.round(sent * 100 / totalMessages)) : 0;
   $("liveBar").style.width = pct + "%";
   $("liveProgress").textContent = totalMessages
-    ? `পাঠানো হয়েছে ${sent} / ${totalMessages}টি মেসেজ (${pct}%)। রেজাল্টে আছে ${s.results_count}টি এন্ট্রি।`
-    : `পাঠানো হয়েছে ${sent}টি মেসেজ। রেজাল্টে আছে ${s.results_count}টি এন্ট্রি।`;
+    ? `Sent ${sent} / ${totalMessages} messages (${pct}%). ${s.results_count} entries in results.`
+    : `Sent ${sent} messages. ${s.results_count} entries in results.`;
 }
 async function refreshStatus(){
   try{
@@ -465,7 +465,7 @@ async function refreshStatus(){
     renderLive(s);
   }catch(err){
     if(IS_PAGES) $("telegramStatus").textContent = "⚠ " + BACKEND_HINT;
-    /* backend বন্ধ থাকলে চুপচাপ আবার চেষ্টা হবে */
+    /* backend off — will retry silently */
   }
 }
 async function pollLogs(){
@@ -484,7 +484,7 @@ async function init(){
     const cfg = await api("/api/config");
     if(cfg.api_id) $("apiId").value = cfg.api_id;
     if(cfg.phone) $("phone").value = cfg.phone;
-    if(cfg.api_hash_set) $("apiHashHint").textContent = "API hash backend-এ সেভ আছে — আবার দেওয়ার দরকার নেই, বদলাতে চাইলেই শুধু নতুনটা লেখো।";
+    if(cfg.api_hash_set) $("apiHashHint").textContent = "API hash is saved in the backend — only type a new one to change it.";
     if(!hadLocal && Array.isArray(cfg.steps) && cfg.steps.length){
       applySteps(cfg.steps);
       if(cfg.bot) $("bot").value = cfg.bot;

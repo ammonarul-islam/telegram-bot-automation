@@ -1,12 +1,12 @@
 """
-Telegram বট অটোমেশন — backend
+Telegram Bot Automation — backend
 
-একটা Telegram অ্যাকাউন্ট একবার লগইন করলে session backend-এ সেভ থাকে।
-ওয়েবসাইট থেকে set করা ধাপ অনুযায়ী বাটনের নাম আর Excel-এর details
-বটে মেসেজ হিসেবে paste করে পাঠানো হয় (বাটনে ক্লিক করা হয় না)।
+Login once; the Telegram session is saved in the backend.
+Button names and Excel details are sent to the bot as messages
+(buttons are not clicked).
 
-গোপন তথ্য (API hash, session) data/ ফোল্ডারে থাকে এবং .gitignore-এ আছে।
-কোনো API response-এ API hash পুরোটা ফেরত দেওয়া হয় না।
+Secrets (API hash, session) live in data/ and are gitignored.
+The API hash is never returned in full.
 """
 
 from __future__ import annotations
@@ -41,7 +41,7 @@ FRONTEND = ROOT / "frontend" / "index.html"
 
 
 def load_dotenv() -> None:
-    """সহজ .env loader — আলাদা dependency লাগবে না। আসল env-ই আগে থাকবে।"""
+    """Simple .env loader — no extra dependency. Real env wins."""
     env_file = ROOT / ".env"
     if not env_file.exists():
         return
@@ -63,13 +63,13 @@ DATA_DIR.mkdir(parents=True, exist_ok=True)
 CONFIG_FILE = DATA_DIR / "config.json"
 DATASET_FILE = DATA_DIR / "dataset.json"
 RESULTS_FILE = DATA_DIR / "results.json"
-SESSION_PATH = DATA_DIR / "telegram"  # Telethon বানাবে telegram.session
+SESSION_PATH = DATA_DIR / "telegram"  # Telethon creates telegram.session
 
 
 
 
 # --------------------------------------------------------------------------- #
-# ছোট helper
+# small helpers
 # --------------------------------------------------------------------------- #
 def now_text() -> str:
     return datetime.now().astimezone().strftime("%Y-%m-%d %H:%M:%S %z")
@@ -111,7 +111,7 @@ def mask_phone(phone: str) -> str:
 
 
 class ApiError(Exception):
-    """HTTP error — status code আর বাংলায় detail।"""
+    """HTTP error — status code and detail."""
 
     def __init__(self, status_code: int, detail: str):
         super().__init__(detail)
@@ -125,12 +125,10 @@ WAIT_MAX_RETRIES = 20
 
 
 def parse_wait_seconds(text: str) -> float | None:
-    """বটের rate-limit রিপ্লাই থেকে অপেক্ষার সেকেন্ড বের করে।
-
-    যেমন: "⏳ You are making requests too often. Please wait 12 sec." -> 12
-    সাধারণ রিপ্লাইয়ে শুধু "wait" থাকলেই হবে না — সময় (সংখ্যা+একক) লাগবে।
-    "too often / too many requests / rate limit" থাকলে কিন্তু সময় না থাকলে
-    default ১০ সেকেন্ড ধরা হয়।
+    """Extract wait seconds from a bot rate-limit reply.
+    E.g. "Please wait 12 sec." -> 12. A bare "wait" is not enough;
+    a duration is required. Rate-limit wording without a duration
+    defaults to 10 seconds.
     """
     if not text:
         return None
@@ -157,7 +155,7 @@ def parse_wait_seconds(text: str) -> float | None:
         return None
 
     seconds: float | None = None
-    # mm:ss আকারে সময়, যেমন "wait 1:30"
+    # mm:ss duration, e.g. "wait 1:30"
     match = re.search(r"\b(\d{1,3}):([0-5]\d)\b", lower)
     if match:
         seconds = int(match.group(1)) * 60 + int(match.group(2))
@@ -177,7 +175,7 @@ def parse_wait_seconds(text: str) -> float | None:
             else:
                 seconds = value
         elif strong or "try again" in lower:
-            # একক ছাড়া শুধু সংখ্যা, যেমন "try again in 30"
+            # bare number, e.g. "try again in 30"
             match = re.search(r"\b(?:in|after)\s+(\d+(?:\.\d+)?)\b", lower)
             if match:
                 seconds = float(match.group(1))
@@ -241,12 +239,11 @@ def add_log(message: str, level: str = "info") -> dict[str, Any]:
 
 
 # --------------------------------------------------------------------------- #
-# Auto-update — HTML বদলালে page refresh-এই নতুনটা আসবে, Termux-এ বারবার
-# git pull করতে হবে না। Page খোলার সময় (কাজ না চললে) backend নিজে
-# GitHub থেকে `git pull --ff-only` করে frontend/index.html টাটকা পড়ে দেয়।
-# backend/task.py নিজে বদলালে চলতি process পুরোনো code-এই চলবে —
-# সেটার জন্য একবার restart লাগবে (session/run হারানোর ঝুঁকিতে auto-restart নয়)।
-# বন্ধ করতে চাইলে .env-তে AUTO_UPDATE=0 দাও।
+# Auto-update — HTML changes apply on page refresh, no repeated
+# git pull in Termux. On page load (when no run is active) the backend
+# pulls from GitHub and serves the fresh frontend/index.html.
+# Backend code changes need one restart (no auto-restart, to protect
+# the session/run). Disable with AUTO_UPDATE=0 in .env.
 # --------------------------------------------------------------------------- #
 _auto_update_lock = threading.Lock()
 _auto_update_last_check = 0.0
@@ -260,10 +257,9 @@ def _auto_update_enabled() -> bool:
 
 
 def maybe_auto_update(force: bool = False, timeout: float = 15.0) -> bool:
-    """সুযোগ থাকলে git pull করে। যেকোনো ব্যর্থতা চুপচাপ উপেক্ষা করা হয় —
-    offline থাকলেও, git না থাকলেও, local বদল থাকলেও page আগেরটাই খুলবে।
-    একসঙ্গে অনেক request এলে একটাই pull চলবে, বাকিরা অপেক্ষা না করে
-    চলতি ফাইলটাই পেয়ে যাবে। নতুন update টানা হলে True ফেরত দেয়।"""
+    """git pull when possible. Any failure is silently ignored — offline,
+    no git, or local changes still serve the existing page. Concurrent
+    requests share one pull. Returns True if an update was pulled."""
     global _auto_update_last_check, _auto_update_last_fail_log
     if not _auto_update_enabled():
         return False
@@ -295,24 +291,24 @@ def maybe_auto_update(force: bool = False, timeout: float = 15.0) -> bool:
                 timeout=timeout,
                 env=env,
             )
-        except Exception as exc:  # git নেই / timeout / offline — page তবু খুলবে
+        except Exception as exc:  # no git / timeout / offline — page still opens
             if now - _auto_update_last_fail_log > 600:
                 _auto_update_last_fail_log = now
-                add_log(f"Auto-update চেক হয়নি ({exc}) — আগের পেজটাই দেখানো হচ্ছে।", "warning")
+                add_log(f"Auto-update check failed ({exc}) — showing the existing page.", "warning")
             return False
         output = (result.stdout or "") + (result.stderr or "")
         if result.returncode != 0:
             if now - _auto_update_last_fail_log > 600:
                 _auto_update_last_fail_log = now
-                add_log("Auto-update হয়নি (offline বা local বদল থাকতে পারে) — আগের পেজটাই দেখানো হচ্ছে।", "warning")
+                add_log("Auto-update did not run (offline or local changes) — showing the existing page.", "warning")
             return False
         if "Already up to date" in output:
             return False
-        add_log("নতুন update টানা হয়েছে GitHub থেকে — পেজ refresh করলেই নতুনটা দেখবে।")
+        add_log("New update pulled from GitHub — refresh the page to see it.")
         if "backend/task.py" in output:
             add_log(
-                "এই update-এ backend-এর code-ও বদলেছে — HTML এখনই নতুনটা চলবে, "
-                "কিন্তু backend-এর বদল পেতে Termux-এ একবার Ctrl+C দিয়ে আবার চালাতে হবে।",
+                "This update also changed backend code — the HTML is new now, "
+                "but restart once in Termux (Ctrl+C, run again) for the backend change.",
                 "warning",
             )
         return True
@@ -329,7 +325,7 @@ def save_results() -> None:
 
 
 def public_config() -> dict[str, Any]:
-    """API hash কখনোই ফেরত দেওয়া হয় না — শুধু set আছে কিনা।"""
+    """API hash is never returned — only whether it is set."""
     return {
         "api_id": config.get("api_id"),
         "api_hash_set": bool(config.get("api_hash")),
@@ -374,11 +370,11 @@ def normalize_steps(raw: Any) -> list[dict[str, Any]]:
     if raw is None:
         return []
     if not isinstance(raw, list):
-        raise ApiError(400, "ধাপের তালিকা ঠিক নয়।")
+        raise ApiError(400, "Invalid steps list.")
     steps: list[dict[str, Any]] = []
     for item in raw:
         if not isinstance(item, dict):
-            raise ApiError(400, "ধাপের তথ্য ঠিক নয়।")
+            raise ApiError(400, "Invalid step data.")
         column = item.get("column", 0)
         wait = item.get("wait", 2)
         steps.append(
@@ -412,33 +408,33 @@ def validate_workflow(bot: str, steps: list[dict[str, Any]]) -> tuple[list[str],
     warnings: list[str] = []
     bot = (bot or "").strip()
     if not bot:
-        errors.append("বটের username দেওয়া হয়নি।")
+        errors.append("Bot username is empty.")
     elif not re.fullmatch(r"@?[A-Za-z][A-Za-z0-9_]{4,31}", bot):
-        errors.append("বটের username ঠিক মনে হচ্ছে না, যেমন @botname লেখো।")
+        errors.append("Bot username looks wrong, e.g. @botname.")
     if not steps:
-        errors.append("কমপক্ষে একটা ধাপ যোগ করো।")
+        errors.append("Add at least one step.")
     if len(steps) > 100:
-        errors.append("ধাপ ১০০-এর বেশি রাখা যাবে না।")
+        errors.append("Maximum 100 steps.")
     for i, step in enumerate(steps, start=1):
         kind = step.get("type")
         if kind not in ("button", "excel"):
-            errors.append(f"{i} নম্বর ধাপের ধরন ঠিক নয়।")
+            errors.append(f"Step {i} has an invalid type.")
             continue
         if kind == "button" and not str(step.get("text", "")).strip():
-            errors.append(f"{i} নম্বর ধাপে বাটনের নাম ফাঁকা আছে।")
+            errors.append(f"Step {i}: button name is empty.")
         if kind == "excel":
             column = step.get("column", 0)
             if not isinstance(column, int) or not (0 <= column <= 100):
-                errors.append(f"{i} নম্বর ধাপে Excel কলাম ঠিক নয়।")
+                errors.append(f"Step {i}: invalid Excel column.")
             if "{value}" not in str(step.get("template", "{value}")):
-                errors.append(f"{i} নম্বর ধাপে {{value}} নেই, তাই Excel-এর মান বসবে না।")
+                errors.append(f"Step {i} has no {{value}}, so the Excel value will not be inserted.")
         wait = step.get("wait", 0)
         if not isinstance(wait, (int, float)) or not (0 <= wait <= 3600):
-            errors.append(f"{i} নম্বর ধাপে অপেক্ষার সময় ০ থেকে ৩৬০০ সেকেন্ডের মধ্যে রাখো।")
+            errors.append(f"Step {i}: wait must be between 0 and 3600 seconds.")
         if len(str(step.get("text", ""))) > 4096 or len(str(step.get("template", ""))) > 4096:
-            errors.append(f"{i} নম্বর ধাপের লেখা অনেক বড়।")
+            errors.append(f"Step {i} text is too long.")
     if steps and not any(s.get("type") == "excel" for s in steps):
-        warnings.append("Excel-এর কোনো ধাপ নেই — শুধু বাটনের নামগুলোই যাবে।")
+        warnings.append("No Excel steps — only button names will be sent.")
     return errors, warnings
 
 
@@ -459,7 +455,7 @@ async def get_client() -> TelegramClient:
     api_id = config.get("api_id")
     api_hash = config.get("api_hash")
     if not api_id or not api_hash:
-        raise ApiError(status_code=400, detail="আগে API ID আর API hash দিয়ে লগইন শুরু করো।")
+        raise ApiError(status_code=400, detail="Start login with API ID and API hash first.")
     if client is None:
         client = TelegramClient(str(SESSION_PATH), int(api_id), str(api_hash))
     if not client.is_connected():
@@ -468,7 +464,7 @@ async def get_client() -> TelegramClient:
 
 
 async def refresh_telegram_state() -> bool:
-    """Session এখনো authorized কিনা দেখে। True হলে লগইন করা আছে।"""
+    """Check if the session is still authorized."""
     global telegram_state, telegram_error
     if not config.get("api_id") or not config.get("api_hash"):
         telegram_state = "not_configured"
@@ -482,7 +478,7 @@ async def refresh_telegram_state() -> bool:
         elif telegram_state not in ("awaiting_code", "awaiting_2fa"):
             telegram_state = "disconnected"
         return authorized
-    except Exception as exc:  # network / session সমস্যা
+    except Exception as exc:  # network / session problem
         telegram_state = "error"
         telegram_error = str(exc)
         return False
@@ -521,12 +517,12 @@ def save_config_endpoint(payload: dict[str, Any]) -> dict[str, Any]:
     api_id = payload.get("api_id")
     if api_id is not None:
         if not isinstance(api_id, int) or isinstance(api_id, bool) or api_id <= 0:
-            raise ApiError(status_code=400, detail="API ID ঠিক নয়।")
+            raise ApiError(status_code=400, detail="Invalid API ID.")
         config["api_id"] = api_id
     api_hash = payload_str(payload, "api_hash").strip()
     if api_hash:
         if len(api_hash) < 16:
-            raise ApiError(status_code=400, detail="API hash অনেক ছোট মনে হচ্ছে।")
+            raise ApiError(status_code=400, detail="API hash looks too short.")
         config["api_hash"] = api_hash
     phone = payload_str(payload, "phone").strip()
     if phone:
@@ -563,14 +559,14 @@ async def send_code(payload: dict[str, Any]) -> dict[str, Any]:
     global phone_code_hash, telegram_state, telegram_error, client
     api_id = payload.get("api_id")
     if not isinstance(api_id, int) or isinstance(api_id, bool) or api_id <= 0:
-        raise ApiError(status_code=400, detail="API ID ঠিক নয়।")
+        raise ApiError(status_code=400, detail="Invalid API ID.")
     phone = payload_str(payload, "phone").strip()
     if not re.fullmatch(r"\+?[0-9\s\-()]{7,20}", phone):
-        raise ApiError(status_code=400, detail="ফোন নম্বর দেশের কোডসহ লেখো, যেমন +8801... বা +33...")
+        raise ApiError(status_code=400, detail="Write the phone number with country code, e.g. +8801... or +33...")
     api_hash = payload_str(payload, "api_hash").strip() or config.get("api_hash", "")
     if len(api_hash) < 16:
-        raise ApiError(status_code=400, detail="API hash দাও।")
-    # API ID/hash বদলালে পুরোনো client বন্ধ করে নতুন করে বানাতে হবে
+        raise ApiError(status_code=400, detail="Enter the API hash.")
+    # if API ID/hash changed, close old client and rebuild
     if client is not None and (config.get("api_id") != api_id or config.get("api_hash") != api_hash):
         try:
             await client.disconnect()
@@ -584,37 +580,37 @@ async def send_code(payload: dict[str, Any]) -> dict[str, Any]:
             tg = await get_client()
             if await tg.is_user_authorized():
                 telegram_state = "authorized"
-                return {"ok": True, "state": telegram_state, "message": "আগেই লগইন করা আছে, আবার OTP লাগবে না।"}
+                return {"ok": True, "state": telegram_state, "message": "Already logged in, no OTP needed."}
             sent = await tg.send_code_request(phone)
             phone_code_hash = sent.phone_code_hash
             telegram_state = "awaiting_code"
             telegram_error = ""
-            add_log(f"Telegram OTP পাঠানো হয়েছে {mask_phone(phone)} নম্বরে।")
-            return {"ok": True, "state": telegram_state, "message": "OTP পাঠানো হয়েছে। Telegram অ্যাপে আসা কোডটা বসাও।"}
+            add_log(f"Telegram OTP sent to {mask_phone(phone)}.")
+            return {"ok": True, "state": telegram_state, "message": "OTP sent. Enter the code from the Telegram app."}
         except ApiError:
             raise
         except Exception as exc:
             telegram_state = "error"
             telegram_error = str(exc)
-            raise ApiError(status_code=400, detail=f"OTP পাঠানো যায়নি: {exc}") from exc
+            raise ApiError(status_code=400, detail=f"Could not send OTP: {exc}") from exc
 
 
 async def verify(payload: dict[str, Any]) -> dict[str, Any]:
     global telegram_state, telegram_error
     phone = config.get("phone", "")
     if not phone:
-        raise ApiError(status_code=400, detail="আগে ফোন নম্বর দিয়ে OTP পাঠাও।")
+        raise ApiError(status_code=400, detail="Send the OTP with your phone number first.")
     async with await get_client_lock():
         tg = await get_client()
         try:
             if telegram_state == "awaiting_2fa":
                 if not payload_str(payload, "password"):
-                    raise ApiError(status_code=400, detail="2FA পাসওয়ার্ড দাও।")
+                    raise ApiError(status_code=400, detail="Enter the 2FA password.")
                 await tg.sign_in(password=payload_str(payload, "password"))
             else:
                 code = payload_str(payload, "code").strip().replace(" ", "")
                 if not code:
-                    raise ApiError(status_code=400, detail="OTP কোড দাও।")
+                    raise ApiError(status_code=400, detail="Enter the OTP code.")
                 try:
                     await tg.sign_in(phone=phone, code=code, phone_code_hash=phone_code_hash)
                 except SessionPasswordNeededError:
@@ -625,28 +621,28 @@ async def verify(payload: dict[str, Any]) -> dict[str, Any]:
                         return {
                             "ok": False,
                             "state": telegram_state,
-                            "message": "এই অ্যাকাউন্টে 2FA আছে। 2FA পাসওয়ার্ড বসিয়ে আবার চাপো।",
+                            "message": "This account has 2FA. Enter the 2FA password and press again.",
                         }
             telegram_state = "authorized"
             telegram_error = ""
             me = await tg.get_me()
             name = " ".join(x for x in [getattr(me, "first_name", ""), getattr(me, "last_name", "")] if x)
-            add_log(f"Telegram লগইন হয়ে গেছে: {name or mask_phone(phone)}। Session সেভ থাকবে।")
-            return {"ok": True, "state": telegram_state, "message": "লগইন হয়ে গেছে। পরে আর লগইন লাগবে না।", "name": name}
+            add_log(f"Telegram logged in: {name or mask_phone(phone)}. Session saved.")
+            return {"ok": True, "state": telegram_state, "message": "Logged in. No need to login again.", "name": name}
         except ApiError:
             raise
         except (PhoneCodeInvalidError, PhoneCodeExpiredError) as exc:
-            raise ApiError(status_code=400, detail="OTP কোড ভুল বা মেয়াদ শেষ। আবার OTP পাঠাও।") from exc
+            raise ApiError(status_code=400, detail="OTP code is wrong or expired. Send OTP again.") from exc
         except Exception as exc:
             telegram_state = "error"
             telegram_error = str(exc)
-            raise ApiError(status_code=400, detail=f"লগইন হয়নি: {exc}") from exc
+            raise ApiError(status_code=400, detail=f"Login failed: {exc}") from exc
 
 
 async def logout(payload: dict[str, Any]) -> dict[str, Any]:
     global client, telegram_state, phone_code_hash
     if run_state["running"]:
-        raise ApiError(status_code=400, detail="কাজ চলছে — আগে Stop করো, তারপর লগআউট করো।")
+        raise ApiError(status_code=400, detail="A run is active — stop it first, then logout.")
     async with await get_client_lock():
         if client is not None:
             try:
@@ -667,8 +663,8 @@ async def logout(payload: dict[str, Any]) -> dict[str, Any]:
                 config.pop(key, None)
             telegram_state = "not_configured"
         save_config()
-    add_log("Telegram লগআউট করা হয়েছে। অন্য অ্যাকাউন্ট লগইন করা যাবে।")
-    return {"ok": True, "state": telegram_state, "message": "লগআউট হয়ে গেছে।"}
+    add_log("Logged out of Telegram. Another account can login now.")
+    return {"ok": True, "state": telegram_state, "message": "Logged out."}
 
 
 # --------------------------------------------------------------------------- #
@@ -706,22 +702,22 @@ def upload(name: str, raw: bytes, has_header: bool) -> dict[str, Any]:
     name = name or "upload"
     lower = name.lower()
     if len(raw) > 20 * 1024 * 1024:
-        raise ApiError(status_code=400, detail="ফাইল ২০ MB-এর বেশি বড়।")
+        raise ApiError(status_code=400, detail="File is larger than 20 MB.")
     try:
         if lower.endswith(".csv"):
             rows = parse_csv(raw)
         elif lower.endswith(".xlsx"):
             rows = parse_xlsx(raw)
         elif lower.endswith(".xls"):
-            raise ApiError(status_code=400, detail="পুরোনো .xls ফাইল চলবে না — Excel থেকে .xlsx বা .csv করে আপলোড করো।")
+            raise ApiError(status_code=400, detail="Old .xls files are not supported — upload .xlsx or .csv.")
         else:
-            raise ApiError(status_code=400, detail="শুধু .xlsx বা .csv ফাইল আপলোড করো।")
+            raise ApiError(status_code=400, detail="Upload only .xlsx or .csv files.")
     except ApiError:
         raise
     except Exception as exc:
-        raise ApiError(status_code=400, detail=f"ফাইল পড়া যায়নি: {exc}") from exc
+        raise ApiError(status_code=400, detail=f"Could not read the file: {exc}") from exc
     if not rows:
-        raise ApiError(status_code=400, detail="ফাইলে কোনো ডেটা পাওয়া যায়নি।")
+        raise ApiError(status_code=400, detail="No data found in the file.")
     dataset = {
         "filename": name,
         "uploaded_at": now_text(),
@@ -732,7 +728,7 @@ def upload(name: str, raw: bytes, has_header: bool) -> dict[str, Any]:
     config["has_header"] = has_header
     save_config()
     summary = dataset_summary()
-    add_log(f"ফাইল আপলোড হয়েছে: {name} — ডেটার {summary['total_rows']}টি সারি।")
+    add_log(f"File uploaded: {name} — {summary['total_rows']} data rows.")
     return {"ok": True, "dataset": summary}
 
 
@@ -776,7 +772,7 @@ async def run_workflow(bot: str, steps: list[dict[str, Any]], has_header: bool, 
         }
     )
     handler = None
-    # বটের wait নির্দেশগুলো এখানে জমা হয়: (সময়, সেকেন্ড, রিপ্লাইয়ের লেখা)
+    # bot wait instructions collect here: (time, seconds, reply text)
     pending_waits: deque[tuple[float, float, str]] = deque()
     last_message = ""
     last_label = ""
@@ -788,7 +784,7 @@ async def run_workflow(bot: str, steps: list[dict[str, Any]], has_header: bool, 
         async def on_reply(event: Any) -> None:
             text = (event.raw_text or "").strip()
             if not text:
-                text = "(লেখা ছাড়া মেসেজ/ফাইল)"
+                text = "(message/file without text)"
             entry = {
                 "time": now_text(),
                 "date": datetime.now().astimezone().strftime("%Y-%m-%d"),
@@ -802,31 +798,31 @@ async def run_workflow(bot: str, steps: list[dict[str, Any]], has_header: bool, 
             save_results()
             run_state["last_reply"] = text
             run_state["last_reply_time"] = entry["time"]
-            add_log(f"বটের রিপ্লাই: {text[:300]}")
+            add_log(f"Bot reply: {text[:300]}")
             wait_seconds = parse_wait_seconds(text)
             if wait_seconds is not None:
                 pending_waits.append((time.monotonic(), wait_seconds, text))
 
         handler = on_reply
         tg.add_event_handler(handler, events.NewMessage(from_users=entity))
-        add_log(f"কাজ শুরু: বট {bot}, মোট {len(rows)}টি সারি, প্রতি সারিতে {len(steps)}টি মেসেজ।")
+        add_log(f"Started: bot {bot}, {len(rows)} rows, {len(steps)} messages per row.")
 
         def consume_pending_wait() -> tuple[float, str] | None:
             if not pending_waits:
                 return None
             _ts, seconds, text = pending_waits.popleft()
-            pending_waits.clear()  # একই নির্দেশের duplicate গুলো বাদ
+            pending_waits.clear()  # drop duplicates of the same instruction
             return seconds, text
 
         async def pause_countdown(seconds: float, message: str) -> None:
-            """wait সময়টুকু কিছুই পাঠাবে না; লাইভ panel-এ countdown দেখাবে।"""
+            """Send nothing during the wait; live panel shows the countdown."""
             total = max(1, int(seconds + 0.999))
             run_state.update(
                 {"paused": True, "wait_total": total, "wait_remaining": total, "wait_message": message}
             )
             add_log(
-                f"⏳ বট অপেক্ষা করতে বলেছে — {total} সেকেন্ড বন্ধ থাকবে, "
-                "তারপর যেখান থেকে থেমেছিল সেখান থেকেই আবার শুরু হবে।",
+                f"⏳ Bot asked to wait — paused for {total} seconds, "
+                "then it resumes from where it stopped.",
                 "warning",
             )
             end = time.monotonic() + max(0.0, seconds)
@@ -838,10 +834,10 @@ async def run_workflow(bot: str, steps: list[dict[str, Any]], has_header: bool, 
                 await asyncio.sleep(min(0.25, remaining))
             run_state.update({"paused": False, "wait_remaining": 0, "wait_total": 0, "wait_message": ""})
             if not stop_requested:
-                add_log("অপেক্ষা শেষ — যেখান থেকে থেমেছিল সেখান থেকেই আবার শুরু হচ্ছে।")
+                add_log("Wait over — resuming from where it stopped.")
 
         async def send_with_floodwait(message: str) -> bool:
-            """পাঠায়; Telegram FloodWait দিলে pause করে একই মেসেজ আবার পাঠায়।"""
+            """Send; on Telegram FloodWait, pause and resend the same message."""
             attempts = 0
             while not stop_requested:
                 try:
@@ -850,13 +846,13 @@ async def run_workflow(bot: str, steps: list[dict[str, Any]], has_header: bool, 
                 except FloodWaitError as exc:
                     attempts += 1
                     if attempts > WAIT_MAX_RETRIES:
-                        add_log("Telegram অনেকবার অপেক্ষা করতে বলেছে — এই মেসেজ বাদ দেওয়া হলো।", "warning")
+                        add_log("Telegram asked to wait too many times — message skipped.", "warning")
                         return False
-                    await pause_countdown(exc.seconds + 1, f"Telegram অপেক্ষা করতে বলেছে: {exc.seconds} সেকেন্ড")
+                    await pause_countdown(exc.seconds + 1, f"Telegram asked to wait: {exc.seconds} seconds")
             return False
 
         async def wait_window(seconds: float) -> bool:
-            """ধাপের অপেক্ষা; এর মধ্যে বট wait বললে আগেই ফিরে আসে।"""
+            """Step wait; returns early if the bot says wait."""
             end = time.monotonic() + max(0.0, seconds)
             while not stop_requested:
                 if pending_waits:
@@ -871,15 +867,15 @@ async def run_workflow(bot: str, steps: list[dict[str, Any]], has_header: bool, 
             if stop_requested:
                 break
             run_state["current_row"] = row_index
-            add_log(f"— {row_index} নম্বর সারি শুরু —")
+            add_log(f"— Row {row_index} started —")
             for step_index, step in enumerate(steps, start=1):
                 if stop_requested:
                     break
                 run_context.update({"row": row_index, "step": step_index})
                 if step["type"] == "button":
-                    step_label = f"{step_index} নম্বর বাটন"
+                    step_label = f"Button {step_index}"
                 else:
-                    step_label = f"{col_letter(int(step.get('column', 0)))} কলাম"
+                    step_label = f"{col_letter(int(step.get('column', 0)))} column"
                 run_state["current_step"] = step_index
                 run_state["current_step_label"] = step_label
                 if step["type"] == "button":
@@ -889,7 +885,7 @@ async def run_workflow(bot: str, steps: list[dict[str, Any]], has_header: bool, 
                     value = row[column] if column < len(row) else ""
                     message = str(step.get("template", "{value}")).replace("{value}", str(value))
                 if not message.strip():
-                    add_log(f"{row_index} সারি, {step_index} ধাপ: পাঠানোর মতো কিছু নেই, বাদ দেওয়া হলো।", "warning")
+                    add_log(f"Row {row_index}, step {step_index}: nothing to send, skipped.", "warning")
                     continue
                 attempts = 0
                 recorded = False
@@ -900,14 +896,14 @@ async def run_workflow(bot: str, steps: list[dict[str, Any]], has_header: bool, 
                         attempts += 1
                         if attempts > WAIT_MAX_RETRIES:
                             add_log(
-                                f"{row_index} সারি, {step_label}: বট অনেকবার অপেক্ষা করতে বলেছে — এই ধাপ বাদ দিয়ে পরের ধাপে যাওয়া হলো।",
+                                f"Row {row_index}, {step_label}: bot asked to wait too many times — step skipped.",
                                 "warning",
                             )
                             break
                         await pause_countdown(seconds + 1, text)
                         if stop_requested:
                             break
-                        # pause শেষে একই ধাপের মেসেজই আবার পাঠানো হবে (নিচে)
+                        # after the pause the same step message is resent (below)
                     if not await send_with_floodwait(message):
                         break
                     run_state["last_sent"] = message
@@ -928,17 +924,17 @@ async def run_workflow(bot: str, steps: list[dict[str, Any]], has_header: bool, 
                             }
                         )
                         save_results()
-                        add_log(f"{row_index} সারি, {step_index} ধাপ পাঠানো হয়েছে: {message[:300]}")
+                        add_log(f"Row {row_index}, step {step_index} sent: {message[:300]}")
                     else:
-                        add_log(f"{row_index} সারি, {step_label} আবার পাঠানো হয়েছে: {message[:300]}")
-                    # বট wait বলল কি না ধরার জন্য কমপক্ষে ২ সেকেন্ড দেখা হবে
+                        add_log(f"Row {row_index}, {step_label} resent: {message[:300]}")
+                    # watch at least 2s to catch a bot wait reply
                     window = max(float(step.get("wait", 0)), 2.0)
                     if await wait_window(window):
-                        continue  # pause করে একই মেসেজ আবার পাঠাবে
+                        continue  # pause, then resend the same message
                     break
         final_retries = 0
         while not stop_requested and reply_wait > 0:
-            add_log(f"শেষ রিপ্লাইয়ের জন্য {reply_wait:g} সেকেন্ড অপেক্ষা করা হচ্ছে…")
+            add_log(f"Waiting {reply_wait:g} seconds for the last reply…")
             if not await wait_window(reply_wait):
                 break
             pending = consume_pending_wait()
@@ -946,7 +942,7 @@ async def run_workflow(bot: str, steps: list[dict[str, Any]], has_header: bool, 
                 break
             final_retries += 1
             if final_retries > WAIT_MAX_RETRIES:
-                add_log("বট অনেকবার অপেক্ষা করতে বলেছে — কাজ শেষ করা হলো।", "warning")
+                add_log("Bot asked to wait too many times — run finished.", "warning")
                 break
             seconds, text = pending
             await pause_countdown(seconds + 1, text)
@@ -954,11 +950,11 @@ async def run_workflow(bot: str, steps: list[dict[str, Any]], has_header: bool, 
                 break
             if await send_with_floodwait(last_message):
                 run_state["last_sent"] = last_message
-                add_log(f"শেষ ধাপ ({last_label}) আবার পাঠানো হয়েছে: {last_message[:300]}")
-        add_log("কাজ থামানো হয়েছে।" if stop_requested else "সব সারির কাজ শেষ।")
+                add_log(f"Last step ({last_label}) resent: {last_message[:300]}")
+        add_log("Stopped." if stop_requested else "All rows finished.")
     except Exception as exc:
         run_state["error"] = str(exc)
-        add_log(f"কাজে সমস্যা হয়েছে: {exc}", "error")
+        add_log(f"Run problem: {exc}", "error")
     finally:
         if handler is not None and client is not None:
             try:
@@ -984,7 +980,7 @@ async def run_workflow(bot: str, steps: list[dict[str, Any]], has_header: bool, 
 async def start_run(payload: dict[str, Any]) -> dict[str, Any]:
     global run_task, stop_requested
     if run_state["running"]:
-        raise ApiError(status_code=400, detail="কাজ আগেই চলছে।")
+        raise ApiError(status_code=400, detail="A run is already active.")
     bot = payload_str(payload, "bot").strip()
     has_header = payload_bool(payload, "has_header", True)
     reply_wait = payload.get("reply_wait", 5)
@@ -995,23 +991,23 @@ async def start_run(payload: dict[str, Any]) -> dict[str, Any]:
     if errors:
         raise ApiError(status_code=400, detail=" ".join(errors))
     if not data_rows_for(has_header):
-        raise ApiError(status_code=400, detail="আগে Excel/CSV ফাইল আপলোড করো।")
+        raise ApiError(status_code=400, detail="Upload an Excel/CSV file first.")
     if not await refresh_telegram_state():
-        raise ApiError(status_code=400, detail="Telegram লগইন করা নেই। আগে লগইন করো।")
+        raise ApiError(status_code=400, detail="Not logged in to Telegram. Login first.")
     config.update({"bot": bot, "steps": steps, "has_header": has_header})
     save_config()
     stop_requested = False
     run_task = asyncio.create_task(
         run_workflow(bot, steps, has_header, max(0.0, min(float(reply_wait), 300)))
     )
-    return {"ok": True, "message": "কাজ শুরু হয়েছে।", "run": run_state}
+    return {"ok": True, "message": "Started.", "run": run_state}
 
 
 def stop_run() -> dict[str, Any]:
     global stop_requested
     stop_requested = True
-    add_log("Stop চাপা হয়েছে — চলতি অপেক্ষা শেষ হলেই থামবে।", "warning")
-    return {"ok": True, "message": "থামানোর নির্দেশ দেওয়া হয়েছে।", "run": run_state}
+    add_log("Stop pressed — will stop after the current wait.", "warning")
+    return {"ok": True, "message": "Stop requested.", "run": run_state}
 
 
 def get_logs(since: int = 0) -> dict[str, Any]:
@@ -1026,10 +1022,10 @@ def get_logs(since: int = 0) -> dict[str, Any]:
 
 def clear_results() -> dict[str, Any]:
     if run_state["running"]:
-        raise ApiError(status_code=400, detail="কাজ চলছে — আগে Stop করো।")
+        raise ApiError(status_code=400, detail="A run is active — stop it first.")
     results.clear()
     save_results()
-    return {"ok": True, "message": "আগের রেজাল্ট মুছে ফেলা হয়েছে।"}
+    return {"ok": True, "message": "Previous results cleared."}
 
 
 def download_results(format: str = "txt") -> tuple[bytes, str, str]:
@@ -1071,24 +1067,24 @@ def download_results(format: str = "txt") -> tuple[bytes, str, str]:
 
 
 # --------------------------------------------------------------------------- #
-# HTTP server (শুধু Python stdlib — Termux-এ বাড়তি package লাগবে না)
-# Telethon-এর async কাজ আলাদা thread-এ নিজের event loop-এ চলে।
+# HTTP server (Python stdlib only — no extra Termux packages)
+# Telethon async work runs in its own thread/event loop.
 # --------------------------------------------------------------------------- #
 telegram_loop: asyncio.AbstractEventLoop | None = None
 
 
 def run_on_telegram_loop(coro: Any, timeout: float | None = None) -> Any:
     if telegram_loop is None:
-        raise ApiError(500, "Telegram loop চালু হয়নি।")
+        raise ApiError(500, "Telegram loop is not running.")
     future = asyncio.run_coroutine_threadsafe(coro, telegram_loop)
     return future.result(timeout=timeout)
 
 
 def parse_upload_form(body: bytes, content_type: str) -> tuple[str, bytes, bool]:
-    """upload form থেকে file আর has_header বের করে (stdlib দিয়েই)।"""
+    """Extract file and has_header from the upload form (stdlib)."""
     match = re.search(r'boundary=(?:"([^"]+)"|([^;]+))', content_type or "")
     if not match:
-        raise ApiError(400, "আপলোডের ধরন ঠিক নয়।")
+        raise ApiError(400, "Invalid upload type.")
     boundary = (match.group(1) or match.group(2)).strip().encode()
     filename = ""
     raw_file: bytes | None = None
@@ -1122,7 +1118,7 @@ def parse_upload_form(body: bytes, content_type: str) -> tuple[str, bytes, bool]
                 "true", "1", "yes", "on",
             )
     if raw_file is None:
-        raise ApiError(400, "ফাইল পাওয়া যায়নি।")
+        raise ApiError(400, "File not found.")
     return filename, raw_file, has_header
 
 
@@ -1131,9 +1127,9 @@ class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
     def log_message(self, format: str, *args: Any) -> None:
-        pass  # নিজের log-ই যথেষ্ট, terminal ভরবে না
+        pass  # own log is enough, keep terminal clean
 
-    # -- CORS: GitHub Pages-এর HTML যেন Termux backend-এ API করতে পারে ---- #
+    # -- CORS: let the GitHub Pages HTML call the Termux backend ---- #
     def cors_origin(self) -> str | None:
         origin = (self.headers.get("Origin") or "").strip()
         if origin == "https://ammonarul-islam.github.io":
@@ -1185,7 +1181,7 @@ class Handler(BaseHTTPRequestHandler):
     def read_body(self, limit: int = 21 * 1024 * 1024) -> bytes:
         length = int(self.headers.get("Content-Length") or 0)
         if length > limit:
-            raise ApiError(400, "ফাইল ২০ MB-এর বেশি বড়।")
+            raise ApiError(400, "File is larger than 20 MB.")
         return self.rfile.read(length) if length > 0 else b""
 
     def read_json(self) -> dict[str, Any]:
@@ -1195,9 +1191,9 @@ class Handler(BaseHTTPRequestHandler):
         try:
             data = json.loads(raw.decode("utf-8"))
         except Exception as exc:
-            raise ApiError(400, "পাঠানো তথ্য ঠিক নয়।") from exc
+            raise ApiError(400, "Invalid data sent.") from exc
         if not isinstance(data, dict):
-            raise ApiError(400, "পাঠানো তথ্য ঠিক নয়।")
+            raise ApiError(400, "Invalid data sent.")
         return data
 
     # -- routing ------------------------------------------------------------ #
@@ -1216,11 +1212,11 @@ class Handler(BaseHTTPRequestHandler):
         query = parse_qs(parsed.query)
         try:
             if self.command in ("GET", "HEAD") and path == "/":
-                # কাজ না চললে page খোলার আগেই GitHub থেকে নতুন HTML টেনে নাও
+                # pull fresh HTML from GitHub before serving, when no run is active
                 if self.command == "GET":
                     maybe_auto_update()
                 if not FRONTEND.exists():
-                    raise ApiError(500, "frontend/index.html পাওয়া যায়নি।")
+                    raise ApiError(500, "frontend/index.html not found.")
                 self.send_bytes(
                     200, FRONTEND.read_bytes(), "text/html; charset=utf-8",
                     {"Cache-Control": "no-cache"},
@@ -1274,17 +1270,17 @@ class Handler(BaseHTTPRequestHandler):
                 "/api/telegram/logout", "/api/upload", "/api/run",
                 "/api/run/stop", "/api/results/clear",
             }:
-                raise ApiError(405, "এই ঠিকানায় এই পদ্ধতি চলবে না।")
+                raise ApiError(405, "Method not allowed here.")
             else:
-                raise ApiError(404, "পাওয়া যায়নি।")
+                raise ApiError(404, "Not found.")
         except ApiError as exc:
             self.send_json(exc.status_code, {"ok": False, "detail": exc.detail})
         except (BrokenPipeError, ConnectionResetError):
             pass
-        except Exception as exc:  # অপ্রত্যাশিত সমস্যা — server যেন না পড়ে
-            add_log(f"Server-এ সমস্যা: {exc}", "error")
+        except Exception as exc:  # unexpected problem — keep the server up
+            add_log(f"Server problem: {exc}", "error")
             try:
-                self.send_json(500, {"ok": False, "detail": f"Server-এ সমস্যা হয়েছে: {exc}"})
+                self.send_json(500, {"ok": False, "detail": f"Server problem: {exc}"})
             except Exception:
                 pass
 
@@ -1305,18 +1301,18 @@ def start_telegram_loop() -> None:
 def main() -> None:
     host = os.environ.get("HOST", "0.0.0.0")
     port = int(os.environ.get("PORT", "8000"))
-    # চালু হওয়ার সময়ও একবার update টেনে নাও (ব্যর্থ হলে চুপচাপ এগিয়ে যাবে)
+    # pull an update once at startup too (fail silently)
     maybe_auto_update(force=True, timeout=10.0)
     start_telegram_loop()
     server = ThreadingHTTPServer((host, port), Handler)
     print("", flush=True)
-    print("ওয়েবসাইট চালু হয়েছে। এই লিংকে ক্লিক করো:", flush=True)
+    print("Website is running. Open this link:", flush=True)
     print(f"http://127.0.0.1:{port}", flush=True)
     print("", flush=True)
     try:
         server.serve_forever()
     except KeyboardInterrupt:
-        print("Backend বন্ধ করা হচ্ছে…", flush=True)
+        print("Stopping backend…", flush=True)
     finally:
         server.server_close()
 
