@@ -44,7 +44,7 @@ cd ~/telegram-bot-automation && python3 backend/task.py
 
 তারপর এই লিংকে ক্লিক করলেই ওয়েবসাইটে ঢুকতে পারবে: http://127.0.0.1:8000
 
-**Auto-update:** ওয়েবসাইটের HTML/পেজ বদলালে আর Termux-এ `git pull` করতে হবে না। পেজ খোলার সময় (কাজ না চললে) backend নিজেই GitHub থেকে নতুন পেজ টেনে নেয় — শুধু পেজটা refresh করলেই নতুনটা আসবে। চালু হওয়ার সময়ও একবার নিজে update টেনে নেয়। শুধু backend-এর code (`backend/task.py`) বদলালে একবার Termux-এ `Ctrl+C` দিয়ে আবার চালাতে হবে। Auto-update বন্ধ করতে চাইলে `.env`-তে `AUTO_UPDATE=0` দাও।
+**Auto-update:** ওয়েবসাইটের HTML/পেজ বদলালে আর Termux-এ `git pull` করতে হবে না। পেজ খোলার সময় (কাজ না চললে) backend নিজেই GitHub থেকে নতুন পেজ টেনে নেয় — শুধু পেজটা refresh করলেই নতুনটা আসবে। চালু হওয়ার সময়ও একবার নিজে update টেনে নেয়। backend-এর code (`backend/task.py`) বদলালেও Termux-এ কিছু করতে হবে না — কাজ না চললে backend নিজেই restart হয়ে নতুন code নিয়ে নেবে (login session আর Stop/Resume-এর জায়গা সেভ থাকে)। কাজ চলার সময় update থামবে না, কাজ শেষ হলেই হবে। Auto-update বন্ধ করতে চাইলে `.env`-তে `AUTO_UPDATE=0` দাও।
 
 কোনো `.env` বদলাতে হবে না, কোনো পাসওয়ার্ড নেই — ওয়েবসাইট খুললেই সরাসরি Telegram login-এর পেজ আসবে। Backend শুধু Python-এর নিজের library, Telethon আর openpyxl ব্যবহার করে।
 

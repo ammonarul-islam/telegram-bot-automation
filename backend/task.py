@@ -13,11 +13,14 @@ from __future__ import annotations
 
 import asyncio
 import csv
+import hashlib
 import io
 import json
 import os
+import py_compile
 import re
 import subprocess
+import sys
 import threading
 import time
 import uuid
@@ -350,15 +353,20 @@ def add_log(message: str, level: str = "info") -> dict[str, Any]:
 
 
 # --------------------------------------------------------------------------- #
-# Auto-update — HTML changes apply on page refresh, no repeated
-# git pull in Termux. On page load (when no run is active) the backend
-# pulls from GitHub and serves the fresh frontend/index.html.
-# Backend code changes need one restart (no auto-restart, to protect
-# the session/run). Disable with AUTO_UPDATE=0 in .env.
+# Auto-update — no repeated git pull / restart in Termux. When no run
+# is active, the backend pulls from GitHub by itself: HTML changes apply
+# on page refresh, and if backend/task.py changed, the backend restarts
+# itself once (the Telegram session and the Stop/Resume position are on
+# disk, so nothing is lost). A run in progress is never interrupted —
+# the update waits until the run finishes. The new backend file must
+# compile before any restart, so a broken update can never brick the
+# site. Disable with AUTO_UPDATE=0 in .env.
 # --------------------------------------------------------------------------- #
 _auto_update_lock = threading.Lock()
 _auto_update_last_check = 0.0
 _auto_update_last_fail_log = 0.0
+_update_thread_lock = threading.Lock()
+_update_thread_running = False
 
 
 def _auto_update_enabled() -> bool:
@@ -367,31 +375,32 @@ def _auto_update_enabled() -> bool:
     )
 
 
-def maybe_auto_update(force: bool = False, timeout: float = 15.0) -> bool:
+def maybe_auto_update(force: bool = False, timeout: float = 15.0) -> str:
     """git pull when possible. Any failure is silently ignored — offline,
     no git, or local changes still serve the existing page. Concurrent
-    requests share one pull. Returns True if an update was pulled."""
+    requests share one pull. Returns "" (nothing pulled), "frontend"
+    (only page files changed) or "backend" (backend/task.py changed)."""
     global _auto_update_last_check, _auto_update_last_fail_log
     if not _auto_update_enabled():
-        return False
+        return ""
     if run_state["running"]:
-        return False
+        return ""
     try:
         interval = float(os.environ.get("AUTO_UPDATE_INTERVAL", "30"))
     except ValueError:
         interval = 30.0
     now = time.monotonic()
     if not force and now - _auto_update_last_check < interval:
-        return False
+        return ""
     if not _auto_update_lock.acquire(blocking=False):
-        return False
+        return ""
     try:
         now = time.monotonic()
         if not force and now - _auto_update_last_check < interval:
-            return False
+            return ""
         _auto_update_last_check = now
         if not (ROOT / ".git").exists():
-            return False
+            return ""
         env = dict(os.environ, GIT_TERMINAL_PROMPT="0")
         try:
             result = subprocess.run(
@@ -406,25 +415,77 @@ def maybe_auto_update(force: bool = False, timeout: float = 15.0) -> bool:
             if now - _auto_update_last_fail_log > 600:
                 _auto_update_last_fail_log = now
                 add_log(f"Auto-update check failed ({exc}) — showing the existing page.", "warning")
-            return False
+            return ""
         output = (result.stdout or "") + (result.stderr or "")
         if result.returncode != 0:
             if now - _auto_update_last_fail_log > 600:
                 _auto_update_last_fail_log = now
                 add_log("Auto-update did not run (offline or local changes) — showing the existing page.", "warning")
-            return False
+            return ""
         if "Already up to date" in output:
-            return False
-        add_log("New update pulled from GitHub — refresh the page to see it.")
+            return ""
         if "backend/task.py" in output:
-            add_log(
-                "This update also changed backend code — the HTML is new now, "
-                "but restart once in Termux (Ctrl+C, run again) for the backend change.",
-                "warning",
-            )
-        return True
+            add_log("New backend update pulled from GitHub — restarting by itself, no Termux command needed.")
+            return "backend"
+        add_log("New update pulled from GitHub — refresh the page to see it.")
+        return "frontend"
     finally:
         _auto_update_lock.release()
+
+
+def _restart_for_update() -> bool:
+    """Replace this process with the freshly pulled backend code.
+    Only called when no run is active. The new file must compile first;
+    a hash guard stops any restart loop. Session/resume live on disk."""
+    if run_state["running"]:
+        return False
+    backend_file = Path(__file__).resolve()
+    try:
+        py_compile.compile(str(backend_file), doraise=True)
+        digest = hashlib.sha256(backend_file.read_bytes()).hexdigest()
+    except Exception as exc:
+        add_log(f"New backend code did not pass its check ({exc}) — keeping the current version.", "warning")
+        return False
+    if os.environ.get("AUTO_RESTART_HASH") == digest:
+        return False  # already restarted into exactly this code
+    os.environ["AUTO_RESTART_HASH"] = digest
+    add_log("Restarting backend with the new code… the page will reconnect by itself.")
+    sys.stdout.flush()
+    sys.stderr.flush()
+    os.execv(sys.executable, [sys.executable, str(backend_file), *sys.argv[1:]])
+    return True  # unreachable — execv replaces the process
+
+
+def check_for_update_in_background() -> None:
+    """Called from the status poll (the GitHub Pages page talks straight
+    to this backend, so updates must not depend on opening the local
+    page). At most one background check every 30 seconds, never while
+    a run is active, and the status reply is never delayed by git."""
+    global _update_thread_running
+    if not _auto_update_enabled() or run_state["running"]:
+        return
+    try:
+        interval = float(os.environ.get("AUTO_UPDATE_INTERVAL", "30"))
+    except ValueError:
+        interval = 30.0
+    with _update_thread_lock:
+        if _update_thread_running:
+            return
+        if _auto_update_last_check and time.monotonic() - _auto_update_last_check < interval:
+            return
+        _update_thread_running = True
+
+    def worker() -> None:
+        global _update_thread_running
+        try:
+            if maybe_auto_update() == "backend":
+                time.sleep(1.0)  # let the current reply reach the page
+                _restart_for_update()
+        finally:
+            with _update_thread_lock:
+                _update_thread_running = False
+
+    threading.Thread(target=worker, name="auto-update", daemon=True).start()
 
 
 def save_config() -> None:
@@ -1658,17 +1719,20 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if self.command in ("GET", "HEAD") and path == "/":
                 # pull fresh HTML from GitHub before serving, when no run is active
-                if self.command == "GET":
-                    maybe_auto_update()
+                pulled = maybe_auto_update() if self.command == "GET" else ""
                 if not FRONTEND.exists():
                     raise ApiError(500, "frontend/index.html not found.")
                 self.send_bytes(
                     200, FRONTEND.read_bytes(), "text/html; charset=utf-8",
                     {"Cache-Control": "no-cache"},
                 )
+                if pulled == "backend":
+                    threading.Timer(1.0, _restart_for_update).start()
             elif self.command == "GET" and path == "/api/health":
                 self.send_json(200, health())
             elif self.command == "GET" and path == "/api/status":
+                # the Pages frontend polls this — use it to notice updates
+                check_for_update_in_background()
                 self.send_json(200, status())
             elif self.command == "GET" and path == "/api/telegram/avatar":
                 photo = run_on_telegram_loop(get_avatar(), timeout=60)
@@ -1755,8 +1819,10 @@ def start_telegram_loop() -> None:
 def main() -> None:
     host = os.environ.get("HOST", "0.0.0.0")
     port = int(os.environ.get("PORT", "8000"))
-    # pull an update once at startup too (fail silently)
-    maybe_auto_update(force=True, timeout=10.0)
+    # pull an update once at startup too (fail silently); if the backend
+    # code itself changed, restart straight into the new code
+    if maybe_auto_update(force=True, timeout=10.0) == "backend":
+        _restart_for_update()
     start_telegram_loop()
     server = ThreadingHTTPServer((host, port), Handler)
     print("", flush=True)
