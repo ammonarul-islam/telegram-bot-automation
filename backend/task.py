@@ -13,7 +13,6 @@ from __future__ import annotations
 
 import asyncio
 import csv
-import hmac
 import io
 import json
 import os
@@ -64,7 +63,6 @@ DATASET_FILE = DATA_DIR / "dataset.json"
 RESULTS_FILE = DATA_DIR / "results.json"
 SESSION_PATH = DATA_DIR / "telegram"  # Telethon বানাবে telegram.session
 
-ADMIN_PASSWORD = os.environ.get("ADMIN_PASSWORD", "").strip()
 
 app = FastAPI(title="Telegram Bot Automation")
 
@@ -198,17 +196,6 @@ def data_rows_for(has_header: bool) -> list[list[Any]]:
 
 
 # --------------------------------------------------------------------------- #
-# Website password
-# --------------------------------------------------------------------------- #
-def require_admin(request: Request) -> None:
-    if not ADMIN_PASSWORD:
-        return
-    supplied = request.headers.get("x-admin-password", "")
-    if not hmac.compare_digest(supplied, ADMIN_PASSWORD):
-        raise HTTPException(status_code=401, detail="ওয়েবসাইটের পাসওয়ার্ড ঠিক নয় বা দেওয়া হয়নি।")
-
-
-# --------------------------------------------------------------------------- #
 # Validation
 # --------------------------------------------------------------------------- #
 class Step(BaseModel):
@@ -303,8 +290,6 @@ async def refresh_telegram_state() -> bool:
 
 @app.on_event("startup")
 async def on_startup() -> None:
-    if not ADMIN_PASSWORD:
-        add_log("সতর্কতা: ADMIN_PASSWORD set করা নেই। ওয়েবসাইটে পাসওয়ার্ড ছাড়াই ঢোকা যাবে — বাইরে থেকে access থাকলে অবশ্যই set করো।", "warning")
     if config.get("api_id"):
         asyncio.create_task(refresh_telegram_state())
 
@@ -325,42 +310,26 @@ async def health() -> dict[str, Any]:
 
 
 @app.get("/api/status")
-async def status(request: Request) -> dict[str, Any]:
-    # পাসওয়ার্ড লাগবে কিনা frontend-কে জানতে হবে, তাই এই endpoint খোলা।
-    # কিন্তু বিস্তারিত তথ্য শুধু পাসওয়ার্ড ঠিক থাকলেই দেওয়া হয়।
-    password_ok = (not ADMIN_PASSWORD) or hmac.compare_digest(
-        request.headers.get("x-admin-password", ""), ADMIN_PASSWORD
-    )
-    base: dict[str, Any] = {
+async def status() -> dict[str, Any]:
+    return {
         "ok": True,
         "time": now_text(),
-        "password_required": bool(ADMIN_PASSWORD),
-        "password_ok": password_ok,
-        "admin_warning": "" if ADMIN_PASSWORD else "ADMIN_PASSWORD set করা নেই — ওয়েবসাইট পাসওয়ার্ড ছাড়া খোলা আছে।",
+        "telegram": {
+            "state": telegram_state,
+            "error": telegram_error,
+            "configured": bool(config.get("api_id")),
+            "api_hash_set": bool(config.get("api_hash")),
+            "phone_masked": mask_phone(config.get("phone", "")),
+        },
+        "bot": config.get("bot", ""),
+        "dataset": dataset_summary(),
+        "run": run_state,
+        "results_count": len(results),
     }
-    if not password_ok:
-        return base
-    base.update(
-        {
-            "telegram": {
-                "state": telegram_state,
-                "error": telegram_error,
-                "configured": bool(config.get("api_id")),
-                "api_hash_set": bool(config.get("api_hash")),
-                "phone_masked": mask_phone(config.get("phone", "")),
-            },
-            "bot": config.get("bot", ""),
-            "dataset": dataset_summary(),
-            "run": run_state,
-            "results_count": len(results),
-        }
-    )
-    return base
 
 
 @app.get("/api/config")
-async def get_config(request: Request) -> dict[str, Any]:
-    require_admin(request)
+async def get_config() -> dict[str, Any]:
     return public_config()
 
 
@@ -374,8 +343,7 @@ class ConfigIn(BaseModel):
 
 
 @app.post("/api/config")
-async def save_config_endpoint(payload: ConfigIn, request: Request) -> dict[str, Any]:
-    require_admin(request)
+async def save_config_endpoint(payload: ConfigIn) -> dict[str, Any]:
     if payload.api_id is not None:
         if payload.api_id <= 0:
             raise HTTPException(status_code=400, detail="API ID ঠিক নয়।")
@@ -395,8 +363,7 @@ async def save_config_endpoint(payload: ConfigIn, request: Request) -> dict[str,
 
 
 @app.post("/api/validate")
-async def validate_endpoint(payload: Workflow, request: Request) -> dict[str, Any]:
-    require_admin(request)
+async def validate_endpoint(payload: Workflow) -> dict[str, Any]:
     steps = steps_as_dicts(payload.steps)
     errors, warnings = validate_workflow(payload.bot, steps)
     rows = data_rows_for(payload.has_header)
@@ -423,9 +390,8 @@ class SendCodeIn(BaseModel):
 
 
 @app.post("/api/telegram/send-code")
-async def send_code(payload: SendCodeIn, request: Request) -> dict[str, Any]:
+async def send_code(payload: SendCodeIn) -> dict[str, Any]:
     global phone_code_hash, telegram_state, telegram_error, client
-    require_admin(request)
     if payload.api_id <= 0:
         raise HTTPException(status_code=400, detail="API ID ঠিক নয়।")
     phone = payload.phone.strip()
@@ -469,9 +435,8 @@ class VerifyIn(BaseModel):
 
 
 @app.post("/api/telegram/verify")
-async def verify(payload: VerifyIn, request: Request) -> dict[str, Any]:
+async def verify(payload: VerifyIn) -> dict[str, Any]:
     global telegram_state, telegram_error
-    require_admin(request)
     phone = config.get("phone", "")
     if not phone:
         raise HTTPException(status_code=400, detail="আগে ফোন নম্বর দিয়ে OTP পাঠাও।")
@@ -519,9 +484,8 @@ class LogoutIn(BaseModel):
 
 
 @app.post("/api/telegram/logout")
-async def logout(payload: LogoutIn, request: Request) -> dict[str, Any]:
+async def logout(payload: LogoutIn) -> dict[str, Any]:
     global client, telegram_state, phone_code_hash
-    require_admin(request)
     if run_state["running"]:
         raise HTTPException(status_code=400, detail="কাজ চলছে — আগে Stop করো, তারপর লগআউট করো।")
     async with client_lock:
@@ -580,12 +544,10 @@ def parse_xlsx(raw: bytes) -> list[list[Any]]:
 
 @app.post("/api/upload")
 async def upload(
-    request: Request,
     file: UploadFile = File(...),
     has_header: bool = Form(True),
 ) -> dict[str, Any]:
     global dataset
-    require_admin(request)
     name = file.filename or "upload"
     lower = name.lower()
     raw = await file.read()
@@ -621,8 +583,7 @@ async def upload(
 
 
 @app.get("/api/dataset")
-async def get_dataset(request: Request) -> dict[str, Any]:
-    require_admin(request)
+async def get_dataset() -> dict[str, Any]:
     return {"ok": True, "dataset": dataset_summary()}
 
 
@@ -744,9 +705,8 @@ class RunIn(Workflow):
 
 
 @app.post("/api/run")
-async def start_run(payload: RunIn, request: Request) -> dict[str, Any]:
+async def start_run(payload: RunIn) -> dict[str, Any]:
     global run_task, stop_requested
-    require_admin(request)
     if run_state["running"]:
         raise HTTPException(status_code=400, detail="কাজ আগেই চলছে।")
     steps = steps_as_dicts(payload.steps)
@@ -767,17 +727,15 @@ async def start_run(payload: RunIn, request: Request) -> dict[str, Any]:
 
 
 @app.post("/api/run/stop")
-async def stop_run(request: Request) -> dict[str, Any]:
+async def stop_run() -> dict[str, Any]:
     global stop_requested
-    require_admin(request)
     stop_requested = True
     add_log("Stop চাপা হয়েছে — চলতি অপেক্ষা শেষ হলেই থামবে।", "warning")
     return {"ok": True, "message": "থামানোর নির্দেশ দেওয়া হয়েছে।", "run": run_state}
 
 
 @app.get("/api/logs")
-async def get_logs(request: Request, since: int = 0) -> dict[str, Any]:
-    require_admin(request)
+async def get_logs(since: int = 0) -> dict[str, Any]:
     return {
         "ok": True,
         "logs": [entry for entry in logs if entry["id"] > since],
@@ -788,8 +746,7 @@ async def get_logs(request: Request, since: int = 0) -> dict[str, Any]:
 
 
 @app.post("/api/results/clear")
-async def clear_results(request: Request) -> dict[str, Any]:
-    require_admin(request)
+async def clear_results() -> dict[str, Any]:
     if run_state["running"]:
         raise HTTPException(status_code=400, detail="কাজ চলছে — আগে Stop করো।")
     results.clear()
@@ -798,8 +755,7 @@ async def clear_results(request: Request) -> dict[str, Any]:
 
 
 @app.get("/api/results/download")
-async def download_results(request: Request, format: str = "txt") -> PlainTextResponse:
-    require_admin(request)
+async def download_results(format: str = "txt") -> PlainTextResponse:
     stamp = datetime.now().astimezone().strftime("%Y%m%d-%H%M%S")
     if format == "csv":
         buffer = io.StringIO()

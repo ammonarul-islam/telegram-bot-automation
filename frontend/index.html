@@ -43,17 +43,7 @@
   <h1>Telegram বট অটোমেশন</h1>
   <p class="sub">বাটনে ক্লিক করতে হবে না। তুমি বাটনের নামগুলো set করে দেবে, ওয়েবসাইট ওই নামটাই বটে paste করে পাঠিয়ে দেবে। ধাপগুলো নিজে সাজাবে: বাটনের নাম, আবার বাটনের নাম, তারপর চাইলে Excel-এর A কলামের details, তারপর B, C, D — যেভাবে set করবে ঠিক সেভাবেই পাঠাবে। এক সারি শেষ হলে পরের সারির জন্য একই ক্রম আবার চলবে।</p>
 
-  <div class="card hidden" id="adminCard">
-    <h2>ওয়েবসাইটের পাসওয়ার্ড</h2>
-    <label for="adminPassword">ADMIN_PASSWORD</label>
-    <input type="password" id="adminPassword" autocomplete="current-password" placeholder="ওয়েবসাইটের পাসওয়ার্ড">
-    <div style="height:10px"></div>
-    <button id="adminLogin">ঢোকো</button>
-    <p class="hint" id="adminInfo"></p>
-  </div>
-  <p class="hint warn hidden" id="adminWarning"></p>
-
-  <div id="app" class="hidden">
+  <div id="app">
     <div class="card">
       <h2>১. Telegram লগইন (একবারই)</h2>
       <p class="status" id="telegramStatus">অবস্থা দেখা হচ্ছে…</p>
@@ -144,7 +134,6 @@
 <script>
 const $ = id => document.getElementById(id);
 const STORAGE_KEY = "telegram-bot-workflow-v2";
-let adminPassword = sessionStorage.getItem("adminPassword") || "";
 let dataset = null;          // backend থেকে আসা summary (header, preview_rows…)
 let lastLogId = 0;
 let logLines = [];
@@ -164,7 +153,6 @@ function pushLog(text){ logLines.push(text); showLog(logLines.slice(-300).join("
 
 async function api(path, options = {}){
   const headers = Object.assign({}, options.headers || {});
-  if(adminPassword) headers["X-Admin-Password"] = adminPassword;
   if(options.json !== undefined){
     headers["Content-Type"] = "application/json";
     options.body = JSON.stringify(options.json);
@@ -434,8 +422,7 @@ $("stopBtn").addEventListener("click", async () => {
 async function downloadResults(format){
   try{
     const headers = {};
-    if(adminPassword) headers["X-Admin-Password"] = adminPassword;
-    const res = await fetch("/api/results/download?format=" + format, { headers });
+      const res = await fetch("/api/results/download?format=" + format, { headers });
     if(!res.ok) throw new Error("রেজাল্ট ডাউনলোড করা যায়নি।");
     const blob = await res.blob();
     const a = document.createElement("a");
@@ -457,17 +444,6 @@ $("clearResults").addEventListener("click", async () => {
 async function refreshStatus(){
   try{
     const s = await api("/api/status");
-    if(s.password_required && !s.password_ok){
-      $("adminCard").classList.remove("hidden");
-      $("app").classList.add("hidden");
-      return;
-    }
-    $("adminCard").classList.add("hidden");
-    $("app").classList.remove("hidden");
-    if(s.admin_warning){
-      $("adminWarning").textContent = "⚠ " + s.admin_warning;
-      $("adminWarning").classList.remove("hidden");
-    }
     if(s.telegram){
       $("telegramStatus").textContent = telegramStateText(s.telegram.state, s.telegram.phone_masked)
         + (s.telegram.error ? " (" + s.telegram.error + ")" : "");
@@ -490,24 +466,10 @@ async function pollLogs(){
     }
   }catch(err){}
 }
-$("adminLogin").addEventListener("click", async () => {
-  adminPassword = $("adminPassword").value;
-  sessionStorage.setItem("adminPassword", adminPassword);
-  const s = await api("/api/status").catch(() => null);
-  if(s && s.password_ok){
-    $("adminInfo").textContent = "";
-    await init();
-  } else {
-    $("adminInfo").textContent = "পাসওয়ার্ড ঠিক নয়।";
-    $("adminInfo").className = "hint bad";
-  }
-});
-
 async function init(){
   loadSettings();
   render();
   await refreshStatus();
-  if($("app").classList.contains("hidden")) return;
   try{
     const cfg = await api("/api/config");
     if(cfg.api_id) $("apiId").value = cfg.api_id;

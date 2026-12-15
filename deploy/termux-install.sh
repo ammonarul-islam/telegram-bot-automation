@@ -13,9 +13,6 @@ python3 -m pip install -r backend/requirements.txt
 
 if [ ! -f .env ]; then
   cp .env.example .env
-  echo ""
-  echo ".env ফাইল বানানো হয়েছে। এখন ওটা খুলে ADMIN_PASSWORD বদলে নিজের পাসওয়ার্ড বসাও:"
-  echo "  nano .env"
 fi
 
 echo ""
