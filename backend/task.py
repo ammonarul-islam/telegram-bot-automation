@@ -188,6 +188,27 @@ def parse_wait_seconds(text: str) -> float | None:
     return min(seconds, WAIT_MAX_SECONDS)
 
 
+# Bot replies that mean: abandon the rest of the current row and
+# start the next row from Button 1. Add future phrases here (plain
+# lowercase words; emoji/punctuation in the reply are ignored).
+SKIP_ROW_PHRASES = (
+    "this login is already used",
+    "login is already used",
+    "already used please choose another",
+)
+
+
+def is_skip_row_reply(text: str) -> bool:
+    """True if the bot reply means skip the rest of the current row.
+    Case-insensitive; emoji, punctuation and extra whitespace ignored.
+    E.g. "❌ This login is already used. Please choose another." """
+    if not text:
+        return False
+    normalized = re.sub(r"[^a-z0-9]+", " ", text.lower()).strip()
+    normalized = re.sub(r"\s+", " ", normalized)
+    return any(phrase in normalized for phrase in SKIP_ROW_PHRASES)
+
+
 # --------------------------------------------------------------------------- #
 # State
 # --------------------------------------------------------------------------- #
@@ -950,10 +971,13 @@ async def run_workflow(bot: str, steps: list[dict[str, Any]], has_header: bool,
     handler = None
     # bot wait instructions collect here: (time, seconds, reply text)
     pending_waits: deque[tuple[float, float, str]] = deque()
+    # bot skip-row replies collect here: (time, reply text, row at arrival)
+    pending_skips: deque[tuple[float, str, Any]] = deque()
     last_message = str(resume.get("last_message", "")) if resume else ""
     last_label = str(resume.get("last_label", "")) if resume else ""
     stopped = False
     completed = False
+    skip_final_wait = False  # last row skipped by bot reply: finish cleanly
 
     def step_label_for(step_index: int, step: dict[str, Any]) -> str:
         if step["type"] == "button":
@@ -998,9 +1022,13 @@ async def run_workflow(bot: str, steps: list[dict[str, Any]], has_header: bool,
             run_state["last_reply"] = text
             run_state["last_reply_time"] = entry["time"]
             add_log(f"Bot reply: {text[:300]}")
-            wait_seconds = parse_wait_seconds(text)
-            if wait_seconds is not None:
-                pending_waits.append((time.monotonic(), wait_seconds, text))
+            if is_skip_row_reply(text):
+                # Skip-row wins over any wait wording in the same reply.
+                pending_skips.append((time.monotonic(), text, run_context.get("row")))
+            else:
+                wait_seconds = parse_wait_seconds(text)
+                if wait_seconds is not None:
+                    pending_waits.append((time.monotonic(), wait_seconds, text))
 
         handler = on_reply
         tg.add_event_handler(handler, events.NewMessage(from_users=entity))
@@ -1020,6 +1048,20 @@ async def run_workflow(bot: str, steps: list[dict[str, Any]], has_header: bool,
             pending_waits.clear()  # drop duplicates of the same instruction
             return seconds, text
 
+        def consume_pending_skip(current_row: int | None = None) -> str | None:
+            """Return a pending skip-row reply for current_row, if any.
+            A reply that arrived during an earlier, already-finished row
+            is stale and dropped. Skip-row wins: pending waits are dropped."""
+            while pending_skips:
+                _ts, text, row_at_arrival = pending_skips.popleft()
+                if (current_row is not None and isinstance(row_at_arrival, int)
+                        and row_at_arrival < current_row):
+                    continue  # that row already finished; nothing to skip
+                pending_skips.clear()  # drop duplicates
+                pending_waits.clear()
+                return text
+            return None
+
         async def pause_countdown(seconds: float, message: str) -> None:
             """Send nothing during the wait; live panel shows the countdown."""
             total = max(1, int(seconds + 0.999))
@@ -1032,21 +1074,23 @@ async def run_workflow(bot: str, steps: list[dict[str, Any]], has_header: bool,
                 "warning",
             )
             end = time.monotonic() + max(0.0, seconds)
-            while not stop_requested:
+            while not stop_requested and not pending_skips:
                 remaining = end - time.monotonic()
                 if remaining <= 0:
                     break
                 run_state["wait_remaining"] = max(0, int(remaining + 0.999))
                 await asyncio.sleep(min(0.25, remaining))
             run_state.update({"paused": False, "wait_remaining": 0, "wait_total": 0, "wait_message": ""})
-            if not stop_requested:
+            if not stop_requested and not pending_skips:
                 add_log("Wait over — resuming from where it stopped.")
 
-        async def send_with_floodwait(message: str) -> str:
+        async def send_with_floodwait(message: str, row_index: int | None = None) -> str:
             """Send; on Telegram FloodWait, pause and resend the same message.
-            Returns "sent" | "stopped" (not sent) | "skipped"."""
+            Returns "sent" | "stopped" (not sent) | "skipped" | "skip_row"."""
             attempts = 0
             while not stop_requested:
+                if consume_pending_skip(row_index) is not None:
+                    return "skip_row"
                 try:
                     await tg.send_message(entity, message)
                     return "sent"
@@ -1062,24 +1106,28 @@ async def run_workflow(bot: str, steps: list[dict[str, Any]], has_header: bool,
             """Step wait; returns early if the bot says wait."""
             end = time.monotonic() + max(0.0, seconds)
             while not stop_requested:
-                if pending_waits:
+                if pending_waits or pending_skips:
                     return True
                 remaining = end - time.monotonic()
                 if remaining <= 0:
                     break
                 await asyncio.sleep(min(0.25, remaining))
-            return bool(pending_waits)
+            return bool(pending_waits or pending_skips)
 
         async def attempt_step(row_index: int, step_index: int, step: dict[str, Any],
                                step_label: str, message: str, recorded: bool) -> str:
             """One step incl. bot-wait pause+resend loop.
-            Returns "done" | "skipped" | "stop_resend" | "stop_next".
-            stop_resend: resume must re-send this step (not sent yet, or
-            bot rejected it with a wait reply). stop_next: step is sent
-            and accepted; resume continues with the next step."""
+            Returns "done" | "skipped" | "skip_row" | "stop_resend" | "stop_next".
+            skip_row: bot said the login is already used — abandon the
+            rest of this row. stop_resend: resume must re-send this step
+            (not sent yet, or bot rejected it with a wait reply).
+            stop_next: step is sent and accepted; resume continues with
+            the next step."""
             nonlocal last_message, last_label
             attempts = 0
             while not stop_requested:
+                if consume_pending_skip(row_index) is not None:
+                    return "skip_row"
                 pending = consume_pending_wait()
                 if pending is not None:
                     seconds, text = pending
@@ -1096,7 +1144,9 @@ async def run_workflow(bot: str, steps: list[dict[str, Any]], has_header: bool,
                                             last_message=last_message, last_label=last_label)
                         return "stop_resend"
                     # after the pause the same step message is resent (below)
-                outcome = await send_with_floodwait(message)
+                outcome = await send_with_floodwait(message, row_index)
+                if outcome == "skip_row":
+                    return "skip_row"
                 if outcome == "stopped":
                     set_resume_position(row_index - 1, step_index - 1, recorded=recorded,
                                         last_message=last_message, last_label=last_label)
@@ -1126,7 +1176,12 @@ async def run_workflow(bot: str, steps: list[dict[str, Any]], has_header: bool,
                     add_log(f"Row {row_index}, {step_label} resent: {message[:300]}")
                 # watch at least 2s to catch a bot wait reply
                 window = max(float(step.get("wait", 0)), 2.0)
+                window_end = time.monotonic() + window
                 if await wait_window(window):
+                    if consume_pending_skip(row_index) is not None:
+                        # finish the normal per-message wait, then skip row
+                        await interruptible_sleep(window_end - time.monotonic())
+                        return "skip_row"
                     if stop_requested:
                         # bot rejected this step — resume re-sends it
                         set_resume_position(row_index - 1, step_index - 1, recorded=True,
@@ -1136,7 +1191,10 @@ async def run_workflow(bot: str, steps: list[dict[str, Any]], has_header: bool,
                 if stop_requested:
                     return "stop_next"
                 return "done"
-            # Stop pressed before this step was (re)sent.
+            # Stop pressed before this step was (re)sent. A skip-row
+            # reply still wins: resume must start at the next row.
+            if consume_pending_skip(row_index) is not None:
+                return "skip_row"
             set_resume_position(row_index - 1, step_index - 1, recorded=recorded,
                                 last_message=last_message, last_label=last_label)
             return "stop_resend"
@@ -1181,7 +1239,29 @@ async def run_workflow(bot: str, steps: list[dict[str, Any]], has_header: bool,
                         continue
                     outcome = await attempt_step(row_index, step_index, step,
                                                  step_label, message, recorded)
-                    if outcome in ("done", "skipped"):
+                    if outcome == "skip_row":
+                        # Bot: login already used — abandon rest of row.
+                        if row_idx + 1 < len(rows):
+                            add_log(
+                                f"Bot: login already used — skipping row {row_index}, "
+                                "starting next row.",
+                                "warning",
+                            )
+                            set_resume_position(row_idx + 1, 0, recorded=False,
+                                                last_message=last_message, last_label=last_label)
+                            if stop_requested:
+                                stopped = True
+                            break  # next row (or paused at its start)
+                        add_log(
+                            f"Bot: login already used — skipping row {row_index} "
+                            "(last row), finishing.",
+                            "warning",
+                        )
+                        clear_resume()
+                        skip_final_wait = True
+                        completed = True
+                        break
+                    elif outcome in ("done", "skipped"):
                         advance(row_idx, step_idx)
                     elif outcome == "stop_next":
                         advance(row_idx, step_idx)
@@ -1191,11 +1271,19 @@ async def run_workflow(bot: str, steps: list[dict[str, Any]], has_header: bool,
                         stopped = True
                         break
 
-        if not stopped:
+        if not stopped and not skip_final_wait:
             # Final reply wait (also the entry point when resuming phase=final).
             need_resend = bool(resume and resume.get("final_resend") and last_message)
             final_retries = 0
             while reply_wait > 0 or need_resend:
+                if consume_pending_skip() is not None:
+                    add_log(
+                        "Bot: login already used — skipping last row, finishing.",
+                        "warning",
+                    )
+                    clear_resume()
+                    completed = True
+                    break
                 if stop_requested:
                     if pending_waits or need_resend:
                         set_resume_position(len(rows) - 1, len(steps) - 1, recorded=True,
@@ -1208,6 +1296,14 @@ async def run_workflow(bot: str, steps: list[dict[str, Any]], has_header: bool,
                     break
                 if need_resend:
                     outcome = await send_with_floodwait(last_message)
+                    if outcome == "skip_row":
+                        add_log(
+                            "Bot: login already used — skipping last row, finishing.",
+                            "warning",
+                        )
+                        clear_resume()
+                        completed = True
+                        break
                     if outcome == "stopped":
                         set_resume_position(len(rows) - 1, len(steps) - 1, recorded=True,
                                             phase="final", final_resend=True,
@@ -1228,6 +1324,14 @@ async def run_workflow(bot: str, steps: list[dict[str, Any]], has_header: bool,
                         # everything was sent — run is complete.
                         clear_resume()
                         completed = True
+                    break
+                if consume_pending_skip() is not None:
+                    add_log(
+                        "Bot: login already used — skipping last row, finishing.",
+                        "warning",
+                    )
+                    clear_resume()
+                    completed = True
                     break
                 pending = consume_pending_wait()
                 if pending is None or not last_message:
