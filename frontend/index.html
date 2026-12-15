@@ -45,6 +45,9 @@
   .bar>div{height:100%;width:0%;background:#16a34a;transition:width .5s}
   .dot{display:inline-block;width:11px;height:11px;border-radius:50%;background:#64748b;margin-right:8px;vertical-align:middle}
   .dot.on{background:#4ade80;box-shadow:0 0 8px #4ade80}
+  .dot.paused{background:#fbbf24;box-shadow:0 0 8px #fbbf24}
+  .paused-banner{display:none;background:#451a03;border:2px solid #f59e0b;color:#fde68a;border-radius:12px;padding:14px;margin:0 0 12px;font-size:17px;font-weight:700;line-height:1.65}
+  .paused-banner.show{display:block}
 </style>
 </head>
 <body>
@@ -148,6 +151,7 @@
   <div class="card live">
     <h2><span class="dot" id="liveDot"></span>লাইভ — এখন কী হচ্ছে</h2>
     <p class="status" id="liveStatus">কাজ এখনো শুরু হয়নি।</p>
+    <div class="paused-banner" id="pausedBanner"></div>
     <div class="live-grid">
       <div class="live-box"><div class="k">চলতি সারি</div><div class="v" id="liveRow">—</div></div>
       <div class="live-box"><div class="k">চলতি ধাপ</div><div class="v" id="liveStep">—</div></div>
@@ -397,13 +401,24 @@ $("clearResults").addEventListener("click", async () => {
 function renderLive(s){
   const run = s.run || {};
   const running = !!run.running;
-  $("liveDot").className = "dot" + (running ? " on" : "");
+  const paused = running && !!run.paused;
+  $("liveDot").className = "dot" + (paused ? " paused" : running ? " on" : "");
+  const banner = $("pausedBanner");
+  if(paused){
+    banner.textContent = `⏳ বট অপেক্ষা করতে বলেছে — আর ${run.wait_remaining ?? 0} সেকেন্ড বন্ধ থাকবে, তারপর যেখান থেকে থেমেছিল সেখান থেকেই আবার শুরু হবে।`;
+    banner.className = "paused-banner show";
+  }else{
+    banner.textContent = "";
+    banner.className = "paused-banner";
+  }
   $("runBtn").disabled = running;
   $("stopBtn").disabled = !running;
   const totalRows = run.total_rows || (dataset ? dataset.total_rows : 0) || 0;
   const totalMessages = run.total_messages || (totalRows ? totalRows * 7 : 0);
   const sent = run.sent || 0;
-  if(running){
+  if(paused){
+    $("liveStatus").textContent = `⏳ অপেক্ষা চলছে — আর ${run.wait_remaining ?? 0} সেকেন্ড…`;
+  }else if(running){
     $("liveStatus").textContent = "▶ কাজ চলছে…";
   }else if(run.finished_at){
     $("liveStatus").textContent = `কাজ শেষ (${run.finished_at})।` + (run.error ? " সমস্যা: " + run.error : "");

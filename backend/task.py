@@ -118,6 +118,76 @@ class ApiError(Exception):
         self.detail = detail
 
 
+WAIT_DEFAULT_SECONDS = 10.0
+WAIT_MAX_SECONDS = 3600.0
+WAIT_MAX_RETRIES = 20
+
+
+def parse_wait_seconds(text: str) -> float | None:
+    """বটের rate-limit রিপ্লাই থেকে অপেক্ষার সেকেন্ড বের করে।
+
+    যেমন: "⏳ You are making requests too often. Please wait 12 sec." -> 12
+    সাধারণ রিপ্লাইয়ে শুধু "wait" থাকলেই হবে না — সময় (সংখ্যা+একক) লাগবে।
+    "too often / too many requests / rate limit" থাকলে কিন্তু সময় না থাকলে
+    default ১০ সেকেন্ড ধরা হয়।
+    """
+    if not text:
+        return None
+    lower = text.lower()
+    strong = any(
+        phrase in lower
+        for phrase in (
+            "too often",
+            "too many requests",
+            "too many request",
+            "rate limit",
+            "rate-limit",
+            "slow down",
+            "flood",
+            "cooldown",
+            "cool down",
+        )
+    )
+    context = strong or any(
+        phrase in lower
+        for phrase in ("wait", "try again", "retry", "অপেক্ষা", "আবার চেষ্টা")
+    )
+    if not context:
+        return None
+
+    seconds: float | None = None
+    # mm:ss আকারে সময়, যেমন "wait 1:30"
+    match = re.search(r"\b(\d{1,3}):([0-5]\d)\b", lower)
+    if match:
+        seconds = int(match.group(1)) * 60 + int(match.group(2))
+    else:
+        match = re.search(
+            r"(\d+(?:\.\d+)?)\s*"
+            r"(hours?|hrs?|minutes?|mins?|seconds?|secs?|s\b|h\b|ঘণ্টা|মিনিট|সেকেন্ড)",
+            lower,
+        )
+        if match:
+            value = float(match.group(1))
+            unit = match.group(2)
+            if unit.startswith(("hour", "hr", "h")) or unit == "ঘণ্টা":
+                seconds = value * 3600
+            elif unit.startswith(("minute", "min")) or unit == "মিনিট":
+                seconds = value * 60
+            else:
+                seconds = value
+        elif strong or "try again" in lower:
+            # একক ছাড়া শুধু সংখ্যা, যেমন "try again in 30"
+            match = re.search(r"\b(?:in|after)\s+(\d+(?:\.\d+)?)\b", lower)
+            if match:
+                seconds = float(match.group(1))
+
+    if seconds is None:
+        return WAIT_DEFAULT_SECONDS if strong else None
+    if seconds <= 0:
+        return None
+    return min(seconds, WAIT_MAX_SECONDS)
+
+
 # --------------------------------------------------------------------------- #
 # State
 # --------------------------------------------------------------------------- #
@@ -148,6 +218,10 @@ run_state: dict[str, Any] = {
     "last_sent": "",
     "last_reply": "",
     "last_reply_time": "",
+    "paused": False,
+    "wait_remaining": 0,
+    "wait_total": 0,
+    "wait_message": "",
     "error": "",
 }
 run_task: asyncio.Task | None = None
@@ -613,10 +687,18 @@ async def run_workflow(bot: str, steps: list[dict[str, Any]], has_header: bool, 
             "last_sent": "",
             "last_reply": "",
             "last_reply_time": "",
+            "paused": False,
+            "wait_remaining": 0,
+            "wait_total": 0,
+            "wait_message": "",
             "error": "",
         }
     )
     handler = None
+    # বটের wait নির্দেশগুলো এখানে জমা হয়: (সময়, সেকেন্ড, রিপ্লাইয়ের লেখা)
+    pending_waits: deque[tuple[float, float, str]] = deque()
+    last_message = ""
+    last_label = ""
     try:
         tg = await get_client()
         entity = await tg.get_entity(bot)
@@ -640,10 +722,69 @@ async def run_workflow(bot: str, steps: list[dict[str, Any]], has_header: bool, 
             run_state["last_reply"] = text
             run_state["last_reply_time"] = entry["time"]
             add_log(f"বটের রিপ্লাই: {text[:300]}")
+            wait_seconds = parse_wait_seconds(text)
+            if wait_seconds is not None:
+                pending_waits.append((time.monotonic(), wait_seconds, text))
 
         handler = on_reply
         tg.add_event_handler(handler, events.NewMessage(from_users=entity))
         add_log(f"কাজ শুরু: বট {bot}, মোট {len(rows)}টি সারি, প্রতি সারিতে {len(steps)}টি মেসেজ।")
+
+        def consume_pending_wait() -> tuple[float, str] | None:
+            if not pending_waits:
+                return None
+            _ts, seconds, text = pending_waits.popleft()
+            pending_waits.clear()  # একই নির্দেশের duplicate গুলো বাদ
+            return seconds, text
+
+        async def pause_countdown(seconds: float, message: str) -> None:
+            """wait সময়টুকু কিছুই পাঠাবে না; লাইভ panel-এ countdown দেখাবে।"""
+            total = max(1, int(seconds + 0.999))
+            run_state.update(
+                {"paused": True, "wait_total": total, "wait_remaining": total, "wait_message": message}
+            )
+            add_log(
+                f"⏳ বট অপেক্ষা করতে বলেছে — {total} সেকেন্ড বন্ধ থাকবে, "
+                "তারপর যেখান থেকে থেমেছিল সেখান থেকেই আবার শুরু হবে।",
+                "warning",
+            )
+            end = time.monotonic() + max(0.0, seconds)
+            while not stop_requested:
+                remaining = end - time.monotonic()
+                if remaining <= 0:
+                    break
+                run_state["wait_remaining"] = max(0, int(remaining + 0.999))
+                await asyncio.sleep(min(0.25, remaining))
+            run_state.update({"paused": False, "wait_remaining": 0, "wait_total": 0, "wait_message": ""})
+            if not stop_requested:
+                add_log("অপেক্ষা শেষ — যেখান থেকে থেমেছিল সেখান থেকেই আবার শুরু হচ্ছে।")
+
+        async def send_with_floodwait(message: str) -> bool:
+            """পাঠায়; Telegram FloodWait দিলে pause করে একই মেসেজ আবার পাঠায়।"""
+            attempts = 0
+            while not stop_requested:
+                try:
+                    await tg.send_message(entity, message)
+                    return True
+                except FloodWaitError as exc:
+                    attempts += 1
+                    if attempts > WAIT_MAX_RETRIES:
+                        add_log("Telegram অনেকবার অপেক্ষা করতে বলেছে — এই মেসেজ বাদ দেওয়া হলো।", "warning")
+                        return False
+                    await pause_countdown(exc.seconds + 1, f"Telegram অপেক্ষা করতে বলেছে: {exc.seconds} সেকেন্ড")
+            return False
+
+        async def wait_window(seconds: float) -> bool:
+            """ধাপের অপেক্ষা; এর মধ্যে বট wait বললে আগেই ফিরে আসে।"""
+            end = time.monotonic() + max(0.0, seconds)
+            while not stop_requested:
+                if pending_waits:
+                    return True
+                remaining = end - time.monotonic()
+                if remaining <= 0:
+                    break
+                await asyncio.sleep(min(0.25, remaining))
+            return bool(pending_waits)
 
         for row_index, row in enumerate(rows, start=1):
             if stop_requested:
@@ -669,36 +810,70 @@ async def run_workflow(bot: str, steps: list[dict[str, Any]], has_header: bool, 
                 if not message.strip():
                     add_log(f"{row_index} সারি, {step_index} ধাপ: পাঠানোর মতো কিছু নেই, বাদ দেওয়া হলো।", "warning")
                     continue
-                while True:
-                    try:
-                        await tg.send_message(entity, message)
-                        break
-                    except FloodWaitError as exc:
-                        add_log(f"Telegram অপেক্ষা করতে বলেছে: {exc.seconds} সেকেন্ড।", "warning")
-                        await interruptible_sleep(exc.seconds)
+                attempts = 0
+                recorded = False
+                while not stop_requested:
+                    pending = consume_pending_wait()
+                    if pending is not None:
+                        seconds, text = pending
+                        attempts += 1
+                        if attempts > WAIT_MAX_RETRIES:
+                            add_log(
+                                f"{row_index} সারি, {step_label}: বট অনেকবার অপেক্ষা করতে বলেছে — এই ধাপ বাদ দিয়ে পরের ধাপে যাওয়া হলো।",
+                                "warning",
+                            )
+                            break
+                        await pause_countdown(seconds + 1, text)
                         if stop_requested:
                             break
-                if stop_requested:
+                        # pause শেষে একই ধাপের মেসেজই আবার পাঠানো হবে (নিচে)
+                    if not await send_with_floodwait(message):
+                        break
+                    run_state["last_sent"] = message
+                    last_message = message
+                    last_label = step_label
+                    if not recorded:
+                        recorded = True
+                        run_state["sent"] += 1
+                        results.append(
+                            {
+                                "time": now_text(),
+                                "date": datetime.now().astimezone().strftime("%Y-%m-%d"),
+                                "row": row_index,
+                                "step": step_index,
+                                "type": step["type"],
+                                "sent": message,
+                                "reply": "",
+                            }
+                        )
+                        save_results()
+                        add_log(f"{row_index} সারি, {step_index} ধাপ পাঠানো হয়েছে: {message[:300]}")
+                    else:
+                        add_log(f"{row_index} সারি, {step_label} আবার পাঠানো হয়েছে: {message[:300]}")
+                    # বট wait বলল কি না ধরার জন্য কমপক্ষে ২ সেকেন্ড দেখা হবে
+                    window = max(float(step.get("wait", 0)), 2.0)
+                    if await wait_window(window):
+                        continue  # pause করে একই মেসেজ আবার পাঠাবে
                     break
-                run_state["sent"] += 1
-                run_state["last_sent"] = message
-                results.append(
-                    {
-                        "time": now_text(),
-                        "date": datetime.now().astimezone().strftime("%Y-%m-%d"),
-                        "row": row_index,
-                        "step": step_index,
-                        "type": step["type"],
-                        "sent": message,
-                        "reply": "",
-                    }
-                )
-                save_results()
-                add_log(f"{row_index} সারি, {step_index} ধাপ পাঠানো হয়েছে: {message[:300]}")
-                await interruptible_sleep(float(step.get("wait", 0)))
-        if not stop_requested and reply_wait > 0:
+        final_retries = 0
+        while not stop_requested and reply_wait > 0:
             add_log(f"শেষ রিপ্লাইয়ের জন্য {reply_wait:g} সেকেন্ড অপেক্ষা করা হচ্ছে…")
-            await interruptible_sleep(reply_wait)
+            if not await wait_window(reply_wait):
+                break
+            pending = consume_pending_wait()
+            if pending is None or not last_message:
+                break
+            final_retries += 1
+            if final_retries > WAIT_MAX_RETRIES:
+                add_log("বট অনেকবার অপেক্ষা করতে বলেছে — কাজ শেষ করা হলো।", "warning")
+                break
+            seconds, text = pending
+            await pause_countdown(seconds + 1, text)
+            if stop_requested:
+                break
+            if await send_with_floodwait(last_message):
+                run_state["last_sent"] = last_message
+                add_log(f"শেষ ধাপ ({last_label}) আবার পাঠানো হয়েছে: {last_message[:300]}")
         add_log("কাজ থামানো হয়েছে।" if stop_requested else "সব সারির কাজ শেষ।")
     except Exception as exc:
         run_state["error"] = str(exc)
@@ -709,7 +884,19 @@ async def run_workflow(bot: str, steps: list[dict[str, Any]], has_header: bool, 
                 client.remove_event_handler(handler)
             except Exception:
                 pass
-        run_state.update({"running": False, "finished_at": now_text(), "current_row": None, "current_step": None, "current_step_label": ""})
+        run_state.update(
+            {
+                "running": False,
+                "finished_at": now_text(),
+                "current_row": None,
+                "current_step": None,
+                "current_step_label": "",
+                "paused": False,
+                "wait_remaining": 0,
+                "wait_total": 0,
+                "wait_message": "",
+            }
+        )
         run_context.update({"row": None, "step": None})
 
 
