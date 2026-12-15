@@ -982,6 +982,28 @@ def get_dataset() -> dict[str, Any]:
     return {"ok": True, "dataset": dataset_summary()}
 
 
+def delete_dataset() -> dict[str, Any]:
+    """Remove the saved Excel/CSV dataset from the backend so storage
+    does not fill up. Also resets the pause position (rows are gone)."""
+    global dataset
+    if run_state["running"]:
+        raise ApiError(status_code=400,
+                       detail="A run is active — stop it first, then delete the file.")
+    dataset = {}
+    try:
+        DATASET_FILE.unlink(missing_ok=True)
+    except OSError:
+        write_json(DATASET_FILE, {}, private=True)
+    clear_resume()
+    run_state.update({"sent": 0, "total_rows": 0, "total_messages": 0,
+                      "current_row": None, "current_step": None,
+                      "current_step_label": "", "finished_at": None,
+                      "error": ""})
+    add_log("Excel file deleted from backend.")
+    return {"ok": True, "message": "Excel file deleted from backend.",
+            "dataset": dataset_summary()}
+
+
 # --------------------------------------------------------------------------- #
 # Run
 # --------------------------------------------------------------------------- #
@@ -1780,13 +1802,16 @@ class Handler(BaseHTTPRequestHandler):
             elif self.command == "POST" and path == "/api/results/clear":
                 self.read_body(limit=1024 * 1024)
                 self.send_json(200, clear_results())
+            elif self.command == "POST" and path == "/api/dataset/delete":
+                self.read_body(limit=1024 * 1024)
+                self.send_json(200, delete_dataset())
             elif path in {
                 "/", "/api/health", "/api/status", "/api/config", "/api/dataset",
                 "/api/logs", "/api/results/download", "/api/validate",
                 "/api/telegram/send-code", "/api/telegram/verify",
                 "/api/telegram/logout", "/api/telegram/avatar",
                 "/api/upload", "/api/run",
-                "/api/run/stop", "/api/results/clear",
+                "/api/run/stop", "/api/results/clear", "/api/dataset/delete",
             }:
                 raise ApiError(405, "Method not allowed here.")
             else:

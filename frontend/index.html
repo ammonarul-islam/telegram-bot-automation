@@ -25,6 +25,8 @@
   .run-grid .span2{grid-column:span 2;font-size:15px}
   .run-grid .download{background:#334155;border:1px solid #475569}
   .run-grid .clear{background:transparent;border:1px solid #475569;color:#cbd5e1}
+  .delete-file{background:transparent;border:1px solid #dc2626;color:#fca5a5;margin-top:10px}
+  .delete-file:active{background:rgba(220,38,38,.15)}
   .row{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
   .grid{display:grid;grid-template-columns:1fr 1fr;gap:12px}
   @media(max-width:640px){.grid{grid-template-columns:1fr}}
@@ -140,6 +142,7 @@
     <label class="toggle"><input type="checkbox" id="hasHeader" checked> First row is the header, data starts from the second row</label>
     <p class="hint" id="fileInfo">Upload a file to see columns A, B, C, D.</p>
     <div id="preview"></div>
+    <button class="delete-file" id="deleteFile" style="display:none">🗑 Delete file</button>
   </div>
 
   <div class="card">
@@ -206,6 +209,7 @@ const STORAGE_KEY = "telegram-bot-fixed-v3";
 const OLD_STORAGE_KEY = "telegram-bot-workflow-v2";
 const STEP_LABELS = ["Button 1","Button 2","Button 3","Column A","Column B","Column C","Column D"];
 let dataset = null;
+let runActive = false;
 let lastLogId = 0;
 let logLines = [];
 
@@ -306,8 +310,11 @@ function showDataset(){
   if(!dataset || !dataset.filename){
     $("fileInfo").textContent = "Upload a file to see columns A, B, C, D.";
     $("preview").innerHTML = "";
+    $("deleteFile").style.display = "none";
     return;
   }
+  $("deleteFile").style.display = "";
+  $("deleteFile").disabled = runActive;
   $("fileInfo").textContent = `File: ${dataset.filename} — ${dataset.total_rows} data rows, uploaded: ${dataset.uploaded_at || ""}`;
   const width = Math.min(dataset.width || 0, 4);
   const th = Array.from({length:width},(_,i)=>{
@@ -332,6 +339,17 @@ $("file").addEventListener("change", async e => {
     pushLog(`File uploaded: ${dataset.filename}, ${dataset.total_rows} data rows.`);
   }catch(err){ $("fileInfo").textContent = err.message; }
   e.target.value = "";
+});
+$("deleteFile").addEventListener("click", async () => {
+  if(!confirm("Delete the saved Excel file from the backend?")) return;
+  try{
+    const data = await api("/api/dataset/delete", { method:"POST", json:{} });
+    dataset = data.dataset;
+    $("file").value = "";
+    showDataset();
+    pushLog(data.message || "Excel file deleted from backend.");
+    refreshStatus();
+  }catch(err){ pushLog(err.message); }
 });
 
 /* ---------- config save ---------- */
@@ -476,6 +494,8 @@ $("clearResults").addEventListener("click", async () => {
 function renderLive(s){
   const run = s.run || {};
   const running = !!run.running;
+  runActive = running;
+  $("deleteFile").disabled = running || !(dataset && dataset.filename);
   const paused = running && !!run.paused;
   const userPaused = !running && !!run.user_paused;
   $("liveDot").className = "dot" + (paused || userPaused ? " paused" : running ? " on" : "");
@@ -533,7 +553,7 @@ async function refreshStatus(){
         + (s.telegram.error ? " (" + s.telegram.error + ")" : "");
       renderTelegram(s.telegram);
     }
-    if(s.dataset && s.dataset.filename) { dataset = s.dataset; showDataset(); }
+    if(s.dataset) { dataset = s.dataset; showDataset(); }
     renderLive(s);
   }catch(err){
     if($("profileCard").style.display === "none") $("loginCard").style.display = "";
