@@ -12,7 +12,7 @@
 
 ```
 frontend/index.html        ওয়েবসাইটের পেজ (একটাই ফাইল)
-backend/app.py             backend (FastAPI + Telethon)
+backend/task.py             backend (FastAPI + Telethon)
 backend/requirements.txt   Python প্যাকেজের তালিকা
 backend/run.sh             backend চালানোর স্ক্রিপ্ট
 deploy/termux-install.sh   Termux-এ প্রথমবার সেটআপ
@@ -52,7 +52,7 @@ bash backend/run.sh
 অথবা সরাসরি:
 
 ```bash
-python3 -m uvicorn app:app --app-dir backend --host 0.0.0.0 --port 8000
+python3 -m uvicorn task:app --app-dir backend --host 0.0.0.0 --port 8000
 ```
 
 তারপর ফোনের ব্রাউজারে খোলো: `http://127.0.0.1:8000`
