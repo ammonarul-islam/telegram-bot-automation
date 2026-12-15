@@ -12,7 +12,7 @@
 
 ```
 frontend/index.html        ওয়েবসাইটের পেজ (একটাই ফাইল)
-backend/task.py             backend (FastAPI + Telethon)
+backend/task.py             backend (Python stdlib + Telethon)
 backend/requirements.txt   Python প্যাকেজের তালিকা
 backend/run.sh             backend চালানোর স্ক্রিপ্ট
 deploy/termux-install.sh   Termux-এ প্রথমবার সেটআপ
@@ -25,30 +25,27 @@ Backend-ই frontend পেজটা `/` ঠিকানায় দেখা�
 
 ## Termux-এ চালানো (ফোনে)
 
-Termux অ্যাপ খুলে একটার পর একটা চালাও:
+Termux খুলে শুধু এই একটা command paste করে Enter দাও:
 
 ```bash
-pkg update -y
-pkg install -y python git
-git clone <তোমার-repo-র-লিংক>
-cd telegram-bot-automation
-bash deploy/termux-install.sh
+cd ~/telegram-bot-automation && git pull && python3 backend/task.py
 ```
 
+তারপর এই লিংকে ক্লিক করলেই ওয়েবসাইটে ঢুকতে পারবে: http://127.0.0.1:8000
 
-Backend চালাও:
+কোনো `.env` বদলাতে হবে না, কোনো পাসওয়ার্ড নেই — ওয়েবসাইট খুললেই সরাসরি Telegram login-এর পেজ আসবে। Backend শুধু Python-এর নিজের library, Telethon আর openpyxl ব্যবহার করে।
+
+প্রথমবার project-টা ফোনে না থাকলে একবার clone করে নাও:
 
 ```bash
-bash backend/run.sh
+cd ~ && git clone <তোমার-repo-র-লিংক> && cd telegram-bot-automation && python3 backend/task.py
 ```
 
-অথবা সরাসরি:
+Telethon বা openpyxl install না থাকলে শুধু তখনই এইটা চালাও:
 
 ```bash
-python3 -m uvicorn task:app --app-dir backend --host 0.0.0.0 --port 8000
+pip install -r backend/requirements.txt
 ```
-
-তারপর ফোনের ব্রাউজারে খোলো: `http://127.0.0.1:8000`
 
 একই Wi-Fi-এর অন্য ডিভাইস থেকে খুলতে চাইলে ফোনের IP ঠিকানা ব্যবহার করো, যেমন `http://192.168.1.10:8000`। Termux বন্ধ করলে বা ফোন ঘুমিয়ে গেলে backend থেমে যেতে পারে — কাজ চলার সময় Termux খোলা রাখো, দরকার হলে `termux-wake-lock` চালাও।
 

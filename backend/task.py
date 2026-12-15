@@ -17,15 +17,16 @@ import io
 import json
 import os
 import re
+import threading
 import time
+import uuid
 from collections import deque
 from datetime import datetime
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
+from urllib.parse import parse_qs, urlparse
 
-from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
-from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
-from pydantic import BaseModel, Field
 from telethon import TelegramClient, events
 from telethon.errors import (
     FloodWaitError,
@@ -64,7 +65,6 @@ RESULTS_FILE = DATA_DIR / "results.json"
 SESSION_PATH = DATA_DIR / "telegram"  # Telethon বানাবে telegram.session
 
 
-app = FastAPI(title="Telegram Bot Automation")
 
 
 # --------------------------------------------------------------------------- #
@@ -92,7 +92,7 @@ def read_json(path: Path, default: Any) -> Any:
 
 def write_json(path: Path, data: Any, private: bool = False) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(path.suffix + ".tmp")
+    tmp = path.with_suffix(path.suffix + f".tmp-{threading.get_ident()}-{uuid.uuid4().hex[:8]}")
     tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
     tmp.replace(path)
     if private:
@@ -109,6 +109,15 @@ def mask_phone(phone: str) -> str:
     return phone[:3] + "*" * max(3, len(phone) - 6) + phone[-3:]
 
 
+class ApiError(Exception):
+    """HTTP error — status code আর বাংলায় detail।"""
+
+    def __init__(self, status_code: int, detail: str):
+        super().__init__(detail)
+        self.status_code = status_code
+        self.detail = detail
+
+
 # --------------------------------------------------------------------------- #
 # State
 # --------------------------------------------------------------------------- #
@@ -119,7 +128,8 @@ results: list[dict[str, Any]] = read_json(RESULTS_FILE, [])
 telegram_state = "not_configured" if not config.get("api_id") else "disconnected"
 telegram_error = ""
 client: TelegramClient | None = None
-client_lock = asyncio.Lock()
+client_lock: asyncio.Lock | None = None
+state_lock = threading.RLock()
 phone_code_hash: str | None = None
 
 logs: deque[dict[str, Any]] = deque(maxlen=1000)
@@ -141,9 +151,10 @@ run_context: dict[str, Any] = {"row": None, "step": None}
 
 def add_log(message: str, level: str = "info") -> dict[str, Any]:
     global log_counter
-    log_counter += 1
-    entry = {"id": log_counter, "time": now_text(), "level": level, "message": message}
-    logs.append(entry)
+    with state_lock:
+        log_counter += 1
+        entry = {"id": log_counter, "time": now_text(), "level": level, "message": message}
+        logs.append(entry)
     print(f"[{entry['time']}] {message}", flush=True)
     return entry
 
@@ -198,18 +209,41 @@ def data_rows_for(has_header: bool) -> list[list[Any]]:
 # --------------------------------------------------------------------------- #
 # Validation
 # --------------------------------------------------------------------------- #
-class Step(BaseModel):
-    type: str
-    text: str = ""
-    column: int = 0
-    template: str = "{value}"
-    wait: float = 2
+def normalize_steps(raw: Any) -> list[dict[str, Any]]:
+    if raw is None:
+        return []
+    if not isinstance(raw, list):
+        raise ApiError(400, "ধাপের তালিকা ঠিক নয়।")
+    steps: list[dict[str, Any]] = []
+    for item in raw:
+        if not isinstance(item, dict):
+            raise ApiError(400, "ধাপের তথ্য ঠিক নয়।")
+        column = item.get("column", 0)
+        wait = item.get("wait", 2)
+        steps.append(
+            {
+                "type": str(item.get("type", "")),
+                "text": "" if item.get("text") is None else str(item.get("text")),
+                "column": column if isinstance(column, int) and not isinstance(column, bool) else -1,
+                "template": "{value}" if item.get("template") is None else str(item.get("template")),
+                "wait": wait if isinstance(wait, (int, float)) and not isinstance(wait, bool) else -1,
+            }
+        )
+    return steps
 
 
-class Workflow(BaseModel):
-    bot: str = ""
-    steps: list[Step] = Field(default_factory=list)
-    has_header: bool = True
+def payload_str(payload: dict[str, Any], key: str, default: str = "") -> str:
+    value = payload.get(key, default)
+    return default if value is None else str(value)
+
+
+def payload_bool(payload: dict[str, Any], key: str, default: bool = True) -> bool:
+    value = payload.get(key, default)
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        return value.strip().lower() in ("true", "1", "yes", "on")
+    return bool(value)
 
 
 def validate_workflow(bot: str, steps: list[dict[str, Any]]) -> tuple[list[str], list[str]]:
@@ -247,19 +281,24 @@ def validate_workflow(bot: str, steps: list[dict[str, Any]]) -> tuple[list[str],
     return errors, warnings
 
 
-def steps_as_dicts(steps: list[Step]) -> list[dict[str, Any]]:
-    return [s.model_dump() for s in steps]
 
 
 # --------------------------------------------------------------------------- #
 # Telegram client
 # --------------------------------------------------------------------------- #
+async def get_client_lock() -> asyncio.Lock:
+    global client_lock
+    if client_lock is None:
+        client_lock = asyncio.Lock()
+    return client_lock
+
+
 async def get_client() -> TelegramClient:
     global client, telegram_state
     api_id = config.get("api_id")
     api_hash = config.get("api_hash")
     if not api_id or not api_hash:
-        raise HTTPException(status_code=400, detail="আগে API ID আর API hash দিয়ে লগইন শুরু করো।")
+        raise ApiError(status_code=400, detail="আগে API ID আর API hash দিয়ে লগইন শুরু করো।")
     if client is None:
         client = TelegramClient(str(SESSION_PATH), int(api_id), str(api_hash))
     if not client.is_connected():
@@ -288,29 +327,14 @@ async def refresh_telegram_state() -> bool:
         return False
 
 
-@app.on_event("startup")
-async def on_startup() -> None:
-    if config.get("api_id"):
-        asyncio.create_task(refresh_telegram_state())
-
-
 # --------------------------------------------------------------------------- #
 # API — status / config
 # --------------------------------------------------------------------------- #
-@app.get("/")
-async def index() -> FileResponse:
-    if not FRONTEND.exists():
-        raise HTTPException(status_code=500, detail="frontend/index.html পাওয়া যায়নি।")
-    return FileResponse(FRONTEND, media_type="text/html; charset=utf-8")
-
-
-@app.get("/api/health")
-async def health() -> dict[str, Any]:
+def health() -> dict[str, Any]:
     return {"ok": True, "time": now_text()}
 
 
-@app.get("/api/status")
-async def status() -> dict[str, Any]:
+def status() -> dict[str, Any]:
     return {
         "ok": True,
         "time": now_text(),
@@ -328,45 +352,36 @@ async def status() -> dict[str, Any]:
     }
 
 
-@app.get("/api/config")
-async def get_config() -> dict[str, Any]:
+def get_config() -> dict[str, Any]:
     return public_config()
 
 
-class ConfigIn(BaseModel):
-    api_id: int | None = None
-    api_hash: str = ""  # ফাঁকা থাকলে আগেরটাই থাকবে
-    phone: str = ""
-    bot: str = ""
-    steps: list[Step] = Field(default_factory=list)
-    has_header: bool = True
-
-
-@app.post("/api/config")
-async def save_config_endpoint(payload: ConfigIn) -> dict[str, Any]:
-    if payload.api_id is not None:
-        if payload.api_id <= 0:
-            raise HTTPException(status_code=400, detail="API ID ঠিক নয়।")
-        config["api_id"] = payload.api_id
-    if payload.api_hash.strip():
-        if len(payload.api_hash.strip()) < 16:
-            raise HTTPException(status_code=400, detail="API hash অনেক ছোট মনে হচ্ছে।")
-        config["api_hash"] = payload.api_hash.strip()
-    if payload.phone.strip():
-        config["phone"] = payload.phone.strip()
-    config["bot"] = payload.bot.strip()
-    config["steps"] = steps_as_dicts(payload.steps)
-    config["has_header"] = payload.has_header
+def save_config_endpoint(payload: dict[str, Any]) -> dict[str, Any]:
+    api_id = payload.get("api_id")
+    if api_id is not None:
+        if not isinstance(api_id, int) or isinstance(api_id, bool) or api_id <= 0:
+            raise ApiError(status_code=400, detail="API ID ঠিক নয়।")
+        config["api_id"] = api_id
+    api_hash = payload_str(payload, "api_hash").strip()
+    if api_hash:
+        if len(api_hash) < 16:
+            raise ApiError(status_code=400, detail="API hash অনেক ছোট মনে হচ্ছে।")
+        config["api_hash"] = api_hash
+    phone = payload_str(payload, "phone").strip()
+    if phone:
+        config["phone"] = phone
+    config["bot"] = payload_str(payload, "bot").strip()
+    config["steps"] = normalize_steps(payload.get("steps"))
+    config["has_header"] = payload_bool(payload, "has_header", True)
     save_config()
     errors, warnings = validate_workflow(config["bot"], config["steps"])
     return {"ok": True, "config": public_config(), "errors": errors, "warnings": warnings}
 
 
-@app.post("/api/validate")
-async def validate_endpoint(payload: Workflow) -> dict[str, Any]:
-    steps = steps_as_dicts(payload.steps)
-    errors, warnings = validate_workflow(payload.bot, steps)
-    rows = data_rows_for(payload.has_header)
+def validate_endpoint(payload: dict[str, Any]) -> dict[str, Any]:
+    steps = normalize_steps(payload.get("steps"))
+    errors, warnings = validate_workflow(payload_str(payload, "bot"), steps)
+    rows = data_rows_for(payload_bool(payload, "has_header", True))
     wait_per_row = sum(float(s.get("wait", 0)) for s in steps)
     return {
         "ok": not errors,
@@ -383,33 +398,27 @@ async def validate_endpoint(payload: Workflow) -> dict[str, Any]:
 # --------------------------------------------------------------------------- #
 # API — Telegram login
 # --------------------------------------------------------------------------- #
-class SendCodeIn(BaseModel):
-    api_id: int
-    api_hash: str = ""  # আগে সেভ থাকলে ফাঁকা রাখা যাবে
-    phone: str
-
-
-@app.post("/api/telegram/send-code")
-async def send_code(payload: SendCodeIn) -> dict[str, Any]:
+async def send_code(payload: dict[str, Any]) -> dict[str, Any]:
     global phone_code_hash, telegram_state, telegram_error, client
-    if payload.api_id <= 0:
-        raise HTTPException(status_code=400, detail="API ID ঠিক নয়।")
-    phone = payload.phone.strip()
+    api_id = payload.get("api_id")
+    if not isinstance(api_id, int) or isinstance(api_id, bool) or api_id <= 0:
+        raise ApiError(status_code=400, detail="API ID ঠিক নয়।")
+    phone = payload_str(payload, "phone").strip()
     if not re.fullmatch(r"\+?[0-9\s\-()]{7,20}", phone):
-        raise HTTPException(status_code=400, detail="ফোন নম্বর দেশের কোডসহ লেখো, যেমন +8801... বা +33...")
-    api_hash = payload.api_hash.strip() or config.get("api_hash", "")
+        raise ApiError(status_code=400, detail="ফোন নম্বর দেশের কোডসহ লেখো, যেমন +8801... বা +33...")
+    api_hash = payload_str(payload, "api_hash").strip() or config.get("api_hash", "")
     if len(api_hash) < 16:
-        raise HTTPException(status_code=400, detail="API hash দাও।")
+        raise ApiError(status_code=400, detail="API hash দাও।")
     # API ID/hash বদলালে পুরোনো client বন্ধ করে নতুন করে বানাতে হবে
-    if client is not None and (config.get("api_id") != payload.api_id or config.get("api_hash") != api_hash):
+    if client is not None and (config.get("api_id") != api_id or config.get("api_hash") != api_hash):
         try:
             await client.disconnect()
         except Exception:
             pass
         client = None
-    config.update({"api_id": payload.api_id, "api_hash": api_hash, "phone": phone})
+    config.update({"api_id": api_id, "api_hash": api_hash, "phone": phone})
     save_config()
-    async with client_lock:
+    async with await get_client_lock():
         try:
             tg = await get_client()
             if await tg.is_user_authorized():
@@ -421,41 +430,35 @@ async def send_code(payload: SendCodeIn) -> dict[str, Any]:
             telegram_error = ""
             add_log(f"Telegram OTP পাঠানো হয়েছে {mask_phone(phone)} নম্বরে।")
             return {"ok": True, "state": telegram_state, "message": "OTP পাঠানো হয়েছে। Telegram অ্যাপে আসা কোডটা বসাও।"}
-        except HTTPException:
+        except ApiError:
             raise
         except Exception as exc:
             telegram_state = "error"
             telegram_error = str(exc)
-            raise HTTPException(status_code=400, detail=f"OTP পাঠানো যায়নি: {exc}") from exc
+            raise ApiError(status_code=400, detail=f"OTP পাঠানো যায়নি: {exc}") from exc
 
 
-class VerifyIn(BaseModel):
-    code: str = ""
-    password: str = ""  # 2FA পাসওয়ার্ড, থাকলে
-
-
-@app.post("/api/telegram/verify")
-async def verify(payload: VerifyIn) -> dict[str, Any]:
+async def verify(payload: dict[str, Any]) -> dict[str, Any]:
     global telegram_state, telegram_error
     phone = config.get("phone", "")
     if not phone:
-        raise HTTPException(status_code=400, detail="আগে ফোন নম্বর দিয়ে OTP পাঠাও।")
-    async with client_lock:
+        raise ApiError(status_code=400, detail="আগে ফোন নম্বর দিয়ে OTP পাঠাও।")
+    async with await get_client_lock():
         tg = await get_client()
         try:
             if telegram_state == "awaiting_2fa":
-                if not payload.password:
-                    raise HTTPException(status_code=400, detail="2FA পাসওয়ার্ড দাও।")
-                await tg.sign_in(password=payload.password)
+                if not payload_str(payload, "password"):
+                    raise ApiError(status_code=400, detail="2FA পাসওয়ার্ড দাও।")
+                await tg.sign_in(password=payload_str(payload, "password"))
             else:
-                code = payload.code.strip().replace(" ", "")
+                code = payload_str(payload, "code").strip().replace(" ", "")
                 if not code:
-                    raise HTTPException(status_code=400, detail="OTP কোড দাও।")
+                    raise ApiError(status_code=400, detail="OTP কোড দাও।")
                 try:
                     await tg.sign_in(phone=phone, code=code, phone_code_hash=phone_code_hash)
                 except SessionPasswordNeededError:
-                    if payload.password:
-                        await tg.sign_in(password=payload.password)
+                    if payload_str(payload, "password"):
+                        await tg.sign_in(password=payload_str(payload, "password"))
                     else:
                         telegram_state = "awaiting_2fa"
                         return {
@@ -469,26 +472,21 @@ async def verify(payload: VerifyIn) -> dict[str, Any]:
             name = " ".join(x for x in [getattr(me, "first_name", ""), getattr(me, "last_name", "")] if x)
             add_log(f"Telegram লগইন হয়ে গেছে: {name or mask_phone(phone)}। Session সেভ থাকবে।")
             return {"ok": True, "state": telegram_state, "message": "লগইন হয়ে গেছে। পরে আর লগইন লাগবে না।", "name": name}
-        except HTTPException:
+        except ApiError:
             raise
         except (PhoneCodeInvalidError, PhoneCodeExpiredError) as exc:
-            raise HTTPException(status_code=400, detail="OTP কোড ভুল বা মেয়াদ শেষ। আবার OTP পাঠাও।") from exc
+            raise ApiError(status_code=400, detail="OTP কোড ভুল বা মেয়াদ শেষ। আবার OTP পাঠাও।") from exc
         except Exception as exc:
             telegram_state = "error"
             telegram_error = str(exc)
-            raise HTTPException(status_code=400, detail=f"লগইন হয়নি: {exc}") from exc
+            raise ApiError(status_code=400, detail=f"লগইন হয়নি: {exc}") from exc
 
 
-class LogoutIn(BaseModel):
-    clear_credentials: bool = False
-
-
-@app.post("/api/telegram/logout")
-async def logout(payload: LogoutIn) -> dict[str, Any]:
+async def logout(payload: dict[str, Any]) -> dict[str, Any]:
     global client, telegram_state, phone_code_hash
     if run_state["running"]:
-        raise HTTPException(status_code=400, detail="কাজ চলছে — আগে Stop করো, তারপর লগআউট করো।")
-    async with client_lock:
+        raise ApiError(status_code=400, detail="কাজ চলছে — আগে Stop করো, তারপর লগআউট করো।")
+    async with await get_client_lock():
         if client is not None:
             try:
                 if client.is_connected():
@@ -503,7 +501,7 @@ async def logout(payload: LogoutIn) -> dict[str, Any]:
                 pass
         phone_code_hash = None
         telegram_state = "disconnected"
-        if payload.clear_credentials:
+        if payload_bool(payload, "clear_credentials", False):
             for key in ("api_id", "api_hash", "phone"):
                 config.pop(key, None)
             telegram_state = "not_configured"
@@ -542,32 +540,27 @@ def parse_xlsx(raw: bytes) -> list[list[Any]]:
     return rows
 
 
-@app.post("/api/upload")
-async def upload(
-    file: UploadFile = File(...),
-    has_header: bool = Form(True),
-) -> dict[str, Any]:
+def upload(name: str, raw: bytes, has_header: bool) -> dict[str, Any]:
     global dataset
-    name = file.filename or "upload"
+    name = name or "upload"
     lower = name.lower()
-    raw = await file.read()
     if len(raw) > 20 * 1024 * 1024:
-        raise HTTPException(status_code=400, detail="ফাইল ২০ MB-এর বেশি বড়।")
+        raise ApiError(status_code=400, detail="ফাইল ২০ MB-এর বেশি বড়।")
     try:
         if lower.endswith(".csv"):
             rows = parse_csv(raw)
         elif lower.endswith(".xlsx"):
             rows = parse_xlsx(raw)
         elif lower.endswith(".xls"):
-            raise HTTPException(status_code=400, detail="পুরোনো .xls ফাইল চলবে না — Excel থেকে .xlsx বা .csv করে আপলোড করো।")
+            raise ApiError(status_code=400, detail="পুরোনো .xls ফাইল চলবে না — Excel থেকে .xlsx বা .csv করে আপলোড করো।")
         else:
-            raise HTTPException(status_code=400, detail="শুধু .xlsx বা .csv ফাইল আপলোড করো।")
-    except HTTPException:
+            raise ApiError(status_code=400, detail="শুধু .xlsx বা .csv ফাইল আপলোড করো।")
+    except ApiError:
         raise
     except Exception as exc:
-        raise HTTPException(status_code=400, detail=f"ফাইল পড়া যায়নি: {exc}") from exc
+        raise ApiError(status_code=400, detail=f"ফাইল পড়া যায়নি: {exc}") from exc
     if not rows:
-        raise HTTPException(status_code=400, detail="ফাইলে কোনো ডেটা পাওয়া যায়নি।")
+        raise ApiError(status_code=400, detail="ফাইলে কোনো ডেটা পাওয়া যায়নি।")
     dataset = {
         "filename": name,
         "uploaded_at": now_text(),
@@ -582,8 +575,7 @@ async def upload(
     return {"ok": True, "dataset": summary}
 
 
-@app.get("/api/dataset")
-async def get_dataset() -> dict[str, Any]:
+def get_dataset() -> dict[str, Any]:
     return {"ok": True, "dataset": dataset_summary()}
 
 
@@ -700,42 +692,40 @@ async def run_workflow(bot: str, steps: list[dict[str, Any]], has_header: bool, 
         run_context.update({"row": None, "step": None})
 
 
-class RunIn(Workflow):
-    reply_wait: float = 5
-
-
-@app.post("/api/run")
-async def start_run(payload: RunIn) -> dict[str, Any]:
+async def start_run(payload: dict[str, Any]) -> dict[str, Any]:
     global run_task, stop_requested
     if run_state["running"]:
-        raise HTTPException(status_code=400, detail="কাজ আগেই চলছে।")
-    steps = steps_as_dicts(payload.steps)
-    errors, _warnings = validate_workflow(payload.bot, steps)
+        raise ApiError(status_code=400, detail="কাজ আগেই চলছে।")
+    bot = payload_str(payload, "bot").strip()
+    has_header = payload_bool(payload, "has_header", True)
+    reply_wait = payload.get("reply_wait", 5)
+    if not isinstance(reply_wait, (int, float)) or isinstance(reply_wait, bool):
+        reply_wait = 5
+    steps = normalize_steps(payload.get("steps"))
+    errors, _warnings = validate_workflow(bot, steps)
     if errors:
-        raise HTTPException(status_code=400, detail=" ".join(errors))
-    if not data_rows_for(payload.has_header):
-        raise HTTPException(status_code=400, detail="আগে Excel/CSV ফাইল আপলোড করো।")
+        raise ApiError(status_code=400, detail=" ".join(errors))
+    if not data_rows_for(has_header):
+        raise ApiError(status_code=400, detail="আগে Excel/CSV ফাইল আপলোড করো।")
     if not await refresh_telegram_state():
-        raise HTTPException(status_code=400, detail="Telegram লগইন করা নেই। আগে লগইন করো।")
-    config.update({"bot": payload.bot.strip(), "steps": steps, "has_header": payload.has_header})
+        raise ApiError(status_code=400, detail="Telegram লগইন করা নেই। আগে লগইন করো।")
+    config.update({"bot": bot, "steps": steps, "has_header": has_header})
     save_config()
     stop_requested = False
     run_task = asyncio.create_task(
-        run_workflow(payload.bot.strip(), steps, payload.has_header, max(0.0, min(payload.reply_wait, 300)))
+        run_workflow(bot, steps, has_header, max(0.0, min(float(reply_wait), 300)))
     )
     return {"ok": True, "message": "কাজ শুরু হয়েছে।", "run": run_state}
 
 
-@app.post("/api/run/stop")
-async def stop_run() -> dict[str, Any]:
+def stop_run() -> dict[str, Any]:
     global stop_requested
     stop_requested = True
     add_log("Stop চাপা হয়েছে — চলতি অপেক্ষা শেষ হলেই থামবে।", "warning")
     return {"ok": True, "message": "থামানোর নির্দেশ দেওয়া হয়েছে।", "run": run_state}
 
 
-@app.get("/api/logs")
-async def get_logs(since: int = 0) -> dict[str, Any]:
+def get_logs(since: int = 0) -> dict[str, Any]:
     return {
         "ok": True,
         "logs": [entry for entry in logs if entry["id"] > since],
@@ -745,17 +735,15 @@ async def get_logs(since: int = 0) -> dict[str, Any]:
     }
 
 
-@app.post("/api/results/clear")
-async def clear_results() -> dict[str, Any]:
+def clear_results() -> dict[str, Any]:
     if run_state["running"]:
-        raise HTTPException(status_code=400, detail="কাজ চলছে — আগে Stop করো।")
+        raise ApiError(status_code=400, detail="কাজ চলছে — আগে Stop করো।")
     results.clear()
     save_results()
     return {"ok": True, "message": "আগের রেজাল্ট মুছে ফেলা হয়েছে।"}
 
 
-@app.get("/api/results/download")
-async def download_results(format: str = "txt") -> PlainTextResponse:
+def download_results(format: str = "txt") -> tuple[bytes, str, str]:
     stamp = datetime.now().astimezone().strftime("%Y%m%d-%H%M%S")
     if format == "csv":
         buffer = io.StringIO()
@@ -773,10 +761,10 @@ async def download_results(format: str = "txt") -> PlainTextResponse:
                     entry.get("reply", ""),
                 ]
             )
-        return PlainTextResponse(
-            buffer.getvalue(),
-            media_type="text/csv; charset=utf-8",
-            headers={"Content-Disposition": f'attachment; filename="telegram-results-{stamp}.csv"'},
+        return (
+            buffer.getvalue().encode("utf-8"),
+            "text/csv; charset=utf-8",
+            f"telegram-results-{stamp}.csv",
         )
     lines = []
     for entry in results:
@@ -785,13 +773,223 @@ async def download_results(format: str = "txt") -> PlainTextResponse:
             lines.append(f"{entry.get('reply', '')} | {date}")
         else:
             lines.append(f"{entry.get('sent', '')} | {date}")
-    return PlainTextResponse(
-        "\n".join(lines) + ("\n" if lines else ""),
-        media_type="text/plain; charset=utf-8",
-        headers={"Content-Disposition": f'attachment; filename="telegram-results-{stamp}.txt"'},
+    return (
+        ("\n".join(lines) + ("\n" if lines else "")).encode("utf-8"),
+        "text/plain; charset=utf-8",
+        f"telegram-results-{stamp}.txt",
     )
 
 
-@app.exception_handler(HTTPException)
-async def http_error(_request: Request, exc: HTTPException) -> JSONResponse:
-    return JSONResponse(status_code=exc.status_code, content={"ok": False, "detail": exc.detail})
+
+# --------------------------------------------------------------------------- #
+# HTTP server (শুধু Python stdlib — Termux-এ বাড়তি package লাগবে না)
+# Telethon-এর async কাজ আলাদা thread-এ নিজের event loop-এ চলে।
+# --------------------------------------------------------------------------- #
+telegram_loop: asyncio.AbstractEventLoop | None = None
+
+
+def run_on_telegram_loop(coro: Any, timeout: float | None = None) -> Any:
+    if telegram_loop is None:
+        raise ApiError(500, "Telegram loop চালু হয়নি।")
+    future = asyncio.run_coroutine_threadsafe(coro, telegram_loop)
+    return future.result(timeout=timeout)
+
+
+def parse_upload_form(body: bytes, content_type: str) -> tuple[str, bytes, bool]:
+    """upload form থেকে file আর has_header বের করে (stdlib দিয়েই)।"""
+    match = re.search(r'boundary=(?:"([^"]+)"|([^;]+))', content_type or "")
+    if not match:
+        raise ApiError(400, "আপলোডের ধরন ঠিক নয়।")
+    boundary = (match.group(1) or match.group(2)).strip().encode()
+    filename = ""
+    raw_file: bytes | None = None
+    has_header = True
+    for part in body.split(b"--" + boundary):
+        if part in (b"", b"--", b"--\r\n", b"\r\n"):
+            continue
+        if part.startswith(b"\r\n"):
+            part = part[2:]
+        if part.endswith(b"--"):
+            part = part[:-2]
+        if part.endswith(b"\r\n"):
+            part = part[:-2]
+        head, sep, data = part.partition(b"\r\n\r\n")
+        if not sep:
+            continue
+        disposition = ""
+        for line in head.decode("utf-8", errors="ignore").split("\r\n"):
+            if line.lower().startswith("content-disposition:"):
+                disposition = line
+        name_match = re.search(r'name="([^"]*)"', disposition)
+        if not name_match:
+            continue
+        field = name_match.group(1)
+        if field == "file":
+            file_match = re.search(r'filename="([^"]*)"', disposition)
+            filename = file_match.group(1) if file_match else "upload"
+            raw_file = data
+        elif field == "has_header":
+            has_header = data.decode("utf-8", errors="ignore").strip().lower() in (
+                "true", "1", "yes", "on",
+            )
+    if raw_file is None:
+        raise ApiError(400, "ফাইল পাওয়া যায়নি।")
+    return filename, raw_file, has_header
+
+
+class Handler(BaseHTTPRequestHandler):
+    server_version = "TelegramBotAutomation/1.0"
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, format: str, *args: Any) -> None:
+        pass  # নিজের log-ই যথেষ্ট, terminal ভরবে না
+
+    # -- response helper ---------------------------------------------------- #
+    def send_bytes(self, status_code: int, body: bytes, content_type: str,
+                   extra_headers: dict[str, str] | None = None) -> None:
+        self.send_response(status_code)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(body)))
+        for key, value in (extra_headers or {}).items():
+            self.send_header(key, value)
+        self.end_headers()
+        if self.command != "HEAD":
+            self.wfile.write(body)
+
+    def send_json(self, status_code: int, data: Any) -> None:
+        body = json.dumps(data, ensure_ascii=False).encode("utf-8")
+        self.send_bytes(status_code, body, "application/json; charset=utf-8")
+
+    def read_body(self, limit: int = 21 * 1024 * 1024) -> bytes:
+        length = int(self.headers.get("Content-Length") or 0)
+        if length > limit:
+            raise ApiError(400, "ফাইল ২০ MB-এর বেশি বড়।")
+        return self.rfile.read(length) if length > 0 else b""
+
+    def read_json(self) -> dict[str, Any]:
+        raw = self.read_body(limit=2 * 1024 * 1024)
+        if not raw.strip():
+            return {}
+        try:
+            data = json.loads(raw.decode("utf-8"))
+        except Exception as exc:
+            raise ApiError(400, "পাঠানো তথ্য ঠিক নয়।") from exc
+        if not isinstance(data, dict):
+            raise ApiError(400, "পাঠানো তথ্য ঠিক নয়।")
+        return data
+
+    # -- routing ------------------------------------------------------------ #
+    def do_GET(self) -> None:
+        self.handle_request()
+
+    def do_HEAD(self) -> None:
+        self.handle_request()
+
+    def do_POST(self) -> None:
+        self.handle_request()
+
+    def handle_request(self) -> None:
+        parsed = urlparse(self.path)
+        path = parsed.path.rstrip("/") or "/"
+        query = parse_qs(parsed.query)
+        try:
+            if self.command in ("GET", "HEAD") and path == "/":
+                if not FRONTEND.exists():
+                    raise ApiError(500, "frontend/index.html পাওয়া যায়নি।")
+                self.send_bytes(200, FRONTEND.read_bytes(), "text/html; charset=utf-8")
+            elif self.command == "GET" and path == "/api/health":
+                self.send_json(200, health())
+            elif self.command == "GET" and path == "/api/status":
+                self.send_json(200, status())
+            elif self.command == "GET" and path == "/api/config":
+                self.send_json(200, get_config())
+            elif self.command == "GET" and path == "/api/dataset":
+                self.send_json(200, get_dataset())
+            elif self.command == "GET" and path == "/api/logs":
+                since_raw = query.get("since", ["0"])[0]
+                since = int(since_raw) if str(since_raw).lstrip("-").isdigit() else 0
+                self.send_json(200, get_logs(since))
+            elif self.command == "GET" and path == "/api/results/download":
+                body, content_type, filename = download_results(query.get("format", ["txt"])[0])
+                self.send_bytes(
+                    200, body, content_type,
+                    {"Content-Disposition": f'attachment; filename="{filename}"'},
+                )
+            elif self.command == "POST" and path == "/api/config":
+                self.send_json(200, save_config_endpoint(self.read_json()))
+            elif self.command == "POST" and path == "/api/validate":
+                self.send_json(200, validate_endpoint(self.read_json()))
+            elif self.command == "POST" and path == "/api/telegram/send-code":
+                self.send_json(200, run_on_telegram_loop(send_code(self.read_json()), timeout=120))
+            elif self.command == "POST" and path == "/api/telegram/verify":
+                self.send_json(200, run_on_telegram_loop(verify(self.read_json()), timeout=120))
+            elif self.command == "POST" and path == "/api/telegram/logout":
+                self.send_json(200, run_on_telegram_loop(logout(self.read_json()), timeout=60))
+            elif self.command == "POST" and path == "/api/upload":
+                body = self.read_body()
+                filename, raw, has_header = parse_upload_form(
+                    body, self.headers.get("Content-Type", "")
+                )
+                self.send_json(200, upload(filename, raw, has_header))
+            elif self.command == "POST" and path == "/api/run":
+                self.send_json(200, run_on_telegram_loop(start_run(self.read_json()), timeout=120))
+            elif self.command == "POST" and path == "/api/run/stop":
+                self.read_body(limit=1024 * 1024)
+                self.send_json(200, stop_run())
+            elif self.command == "POST" and path == "/api/results/clear":
+                self.read_body(limit=1024 * 1024)
+                self.send_json(200, clear_results())
+            elif path in {
+                "/", "/api/health", "/api/status", "/api/config", "/api/dataset",
+                "/api/logs", "/api/results/download", "/api/validate",
+                "/api/telegram/send-code", "/api/telegram/verify",
+                "/api/telegram/logout", "/api/upload", "/api/run",
+                "/api/run/stop", "/api/results/clear",
+            }:
+                raise ApiError(405, "এই ঠিকানায় এই পদ্ধতি চলবে না।")
+            else:
+                raise ApiError(404, "পাওয়া যায়নি।")
+        except ApiError as exc:
+            self.send_json(exc.status_code, {"ok": False, "detail": exc.detail})
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+        except Exception as exc:  # অপ্রত্যাশিত সমস্যা — server যেন না পড়ে
+            add_log(f"Server-এ সমস্যা: {exc}", "error")
+            try:
+                self.send_json(500, {"ok": False, "detail": f"Server-এ সমস্যা হয়েছে: {exc}"})
+            except Exception:
+                pass
+
+
+def start_telegram_loop() -> None:
+    global telegram_loop
+    telegram_loop = asyncio.new_event_loop()
+
+    def runner() -> None:
+        asyncio.set_event_loop(telegram_loop)
+        if config.get("api_id"):
+            telegram_loop.create_task(refresh_telegram_state())
+        telegram_loop.run_forever()
+
+    threading.Thread(target=runner, name="telegram-loop", daemon=True).start()
+
+
+def main() -> None:
+    host = os.environ.get("HOST", "0.0.0.0")
+    port = int(os.environ.get("PORT", "8000"))
+    start_telegram_loop()
+    server = ThreadingHTTPServer((host, port), Handler)
+    print("", flush=True)
+    print("ওয়েবসাইট চালু হয়েছে। এই লিংকে ক্লিক করো:", flush=True)
+    print(f"http://127.0.0.1:{port}", flush=True)
+    print("", flush=True)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        print("Backend বন্ধ করা হচ্ছে…", flush=True)
+    finally:
+        server.server_close()
+
+
+if __name__ == "__main__":
+    main()
