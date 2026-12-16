@@ -23,6 +23,7 @@
   .run-grid button{width:100%;height:100%;min-height:54px;padding:12px 6px;font-size:16px;font-weight:700;line-height:1.25;white-space:normal}
   .run-grid .span3{grid-column:span 3}
   .run-grid .span2{grid-column:span 2;font-size:15px}
+  .run-grid .span6{grid-column:span 6}
   .run-grid .download{background:#334155;border:1px solid #475569}
   .run-grid .clear{background:transparent;border:1px solid #475569;color:#cbd5e1}
   .delete-file{background:transparent;border:1px solid #dc2626;color:#fca5a5;margin-top:10px}
@@ -197,12 +198,10 @@
     <div class="run-grid">
       <button class="green span3" id="runBtn">▶ Start</button>
       <button class="danger span3" id="stopBtn" disabled>■ Stop</button>
-      <button class="download span2" id="downloadTxt">⬇ Download TXT</button>
-      <button class="download span2" id="downloadCsv">⬇ Download CSV</button>
-      <button class="clear span2" id="clearResults">Clear results</button>
+      <button class="download span6" id="downloadApproved" disabled>⬇ Download Excel — 0 approved</button>
     </div>
     <p class="hint warn" id="runWarn"></p>
-    <p class="hint" id="runHint">Stop pauses here — Start resumes from the same spot. Results include the date with every entry.</p>
+    <p class="hint" id="runHint">Stop pauses here — Start resumes from the same spot. Approved usernames are saved during the run.</p>
   </div>
 
   <div class="card live">
@@ -595,25 +594,29 @@ $("stopBtn").addEventListener("click", async () => {
   try{ pushLog((await api("/api/run/stop", { method:"POST", json:{} })).message); }
   catch(err){ pushLog(err.message); }
 });
-async function downloadResults(format){
+async function downloadApproved(){
   try{
-    const res = await fetch(API_BASE + "/api/results/download?format=" + format);
-    if(!res.ok) throw new Error("Could not download results.");
+    const res = await fetch(API_BASE + "/api/approved/download.xlsx");
+    if(!res.ok){
+      let msg = "No approved usernames yet.";
+      try{ const data = await res.json(); if(data.detail) msg = data.detail; }catch(e){}
+      throw new Error(msg);
+    }
     const blob = await res.blob();
+    let filename = "approved.xlsx";
+    const disposition = res.headers.get("Content-Disposition") || "";
+    const match = disposition.match(/filename="?([^";]+)"?/);
+    if(match) filename = match[1];
     const a = document.createElement("a");
     a.href = URL.createObjectURL(blob);
-    a.download = "telegram-results." + format;
+    a.download = filename;
     a.click();
     URL.revokeObjectURL(a.href);
-  }catch(err){ pushLog(err.message); }
+    pushLog("Approved usernames downloaded — cleared from the server.");
+    refreshStatus();
+  }catch(err){ $("runWarn").textContent = "⚠ " + err.message; pushLog(err.message); }
 }
-$("downloadTxt").addEventListener("click", () => downloadResults("txt"));
-$("downloadCsv").addEventListener("click", () => downloadResults("csv"));
-$("clearResults").addEventListener("click", async () => {
-  if(!confirm("Delete all previous results? Next Start will begin from the beginning.")) return;
-  try{ pushLog((await api("/api/results/clear", { method:"POST", json:{} })).message); refreshStatus(); }
-  catch(err){ pushLog(err.message); }
-});
+$("downloadApproved").addEventListener("click", downloadApproved);
 
 /* ---------- live status polling ---------- */
 function renderLive(s){
@@ -668,9 +671,13 @@ function renderLive(s){
     : "—";
   const pct = totalMessages ? Math.min(100, Math.round(sent * 100 / totalMessages)) : 0;
   $("liveBar").style.width = pct + "%";
+  const approvedCount = s.approved_count || 0;
+  $("downloadApproved").disabled = !approvedCount;
+  $("downloadApproved").textContent =
+    `⬇ Download Excel — ${approvedCount} approved`;
   $("liveProgress").textContent = totalMessages
-    ? `Sent ${sent} / ${totalMessages} messages (${pct}%). ${s.results_count} entries in results.`
-    : `Sent ${sent} messages. ${s.results_count} entries in results.`;
+    ? `Sent ${sent} / ${totalMessages} messages (${pct}%). Approved saved: ${approvedCount}.`
+    : `Sent ${sent} messages. Approved saved: ${approvedCount}.`;
 }
 async function refreshStatus(){
   try{
@@ -697,8 +704,19 @@ async function pollLogs(){
     }
   }catch(err){}
 }
+let approvedClearedOnLoad = false;
+async function clearApprovedOnLoad(){
+  if(approvedClearedOnLoad) return;
+  approvedClearedOnLoad = true;
+  try{
+    const s = await api("/api/status");
+    if(s.run && s.run.running) return;  // work in progress — keep approvals
+    await api("/api/approved/clear", { method:"POST", json:{} });
+  }catch(err){ /* old backend / offline — nothing to clear */ }
+}
 async function init(){
   const hadLocal = loadSettings();
+  await clearApprovedOnLoad();
   await refreshStatus();
   try{
     const cfg = await api("/api/config");

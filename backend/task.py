@@ -66,6 +66,7 @@ DATA_DIR.mkdir(parents=True, exist_ok=True)
 CONFIG_FILE = DATA_DIR / "config.json"
 DATASET_FILE = DATA_DIR / "dataset.json"
 RESULTS_FILE = DATA_DIR / "results.json"
+APPROVED_FILE = DATA_DIR / "approved.json"  # approved usernames (cleared on download/refresh)
 RESUME_FILE = DATA_DIR / "resume.json"
 SESSION_PATH = DATA_DIR / "telegram"  # legacy single-account session (migrated)
 ACCOUNTS_FILE = DATA_DIR / "accounts.json"
@@ -215,12 +216,35 @@ def is_skip_row_reply(text: str) -> bool:
     return any(phrase in normalized for phrase in SKIP_ROW_PHRASES)
 
 
+# Bot reply meaning success, e.g. "✅ Report approved, +$0.06\nlogin: Juai2so".
+# The login value is saved as an approved username during the run.
+def parse_approved_reply(text: str) -> dict[str, str] | None:
+    """Return {username, amount} for a report-approved reply, else None.
+    Case-insensitive; emoji ignored. Amount is captured when present."""
+    if not text:
+        return None
+    if not re.search(r"report\s+approved", text, re.IGNORECASE):
+        return None
+    login = re.search(r"login\s*[:\-]?\s*@?([A-Za-z0-9_.\-]+)", text, re.IGNORECASE)
+    if not login:
+        return None
+    username = login.group(1).strip("._-")
+    if not username:
+        return None
+    amount_match = re.search(r"\+\s*\$\s*([0-9]+(?:\.[0-9]+)?)", text)
+    if not amount_match:
+        amount_match = re.search(r"\$\s*([0-9]+(?:\.[0-9]+)?)", text)
+    amount = f"+${amount_match.group(1)}" if amount_match else ""
+    return {"username": username, "amount": amount}
+
+
 # --------------------------------------------------------------------------- #
 # State
 # --------------------------------------------------------------------------- #
 config: dict[str, Any] = read_json(CONFIG_FILE, {})
 dataset: dict[str, Any] = read_json(DATASET_FILE, {})
 results: list[dict[str, Any]] = read_json(RESULTS_FILE, [])
+approved: list[dict[str, Any]] = read_json(APPROVED_FILE, []) or []
 
 telegram_state = "not_configured" if not config.get("api_id") else "disconnected"
 telegram_error = ""
@@ -499,6 +523,94 @@ def save_config() -> None:
 
 def save_results() -> None:
     write_json(RESULTS_FILE, results, private=True)
+
+
+
+def save_approved() -> None:
+    if approved:
+        write_json(APPROVED_FILE, approved, private=True)
+    else:
+        try:
+            APPROVED_FILE.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
+def clear_approved() -> int:
+    """Remove all saved approved usernames from the server."""
+    count = len(approved)
+    approved.clear()
+    save_approved()
+    return count
+
+
+def record_approved(text: str, row: Any = None,
+                    message_id: Any = None) -> dict[str, Any] | None:
+    """Save the username from a report-approved bot reply (once)."""
+    parsed = parse_approved_reply(text)
+    if not parsed:
+        return None
+    if message_id is not None:
+        key = f"msg:{message_id}"
+    else:
+        key = f"{parsed['username']}|{row}|{parsed['amount']}"
+    if any(entry.get("_key") == key for entry in approved):
+        return None  # same approval already saved — do not double-save
+    entry = {
+        "username": parsed["username"],
+        "amount": parsed["amount"],
+        "date": datetime.now().astimezone().strftime("%Y-%m-%d"),
+        "time": now_text(),
+        "row": row,
+        "_key": key,
+    }
+    approved.append(entry)
+    save_approved()
+    add_log(f"✅ Approved saved: {parsed['username']}"
+            + (f" ({parsed['amount']})" if parsed["amount"] else ""))
+    return entry
+
+
+def build_approved_xlsx() -> tuple[bytes, str, str]:
+    """Excel file with only the approved usernames. Raises if none."""
+    if not approved:
+        raise ApiError(400, "No approved usernames yet.")
+    from openpyxl import Workbook
+
+    workbook = Workbook()
+    sheet = workbook.active
+    sheet.title = "Approved"
+    sheet.append(["Username", "Amount", "Date"])
+    for entry in approved:
+        sheet.append([entry.get("username", ""), entry.get("amount", ""),
+                      entry.get("date", "")])
+    sheet.column_dimensions["A"].width = 28
+    sheet.column_dimensions["B"].width = 14
+    sheet.column_dimensions["C"].width = 14
+    buffer = io.BytesIO()
+    workbook.save(buffer)
+    stamp = datetime.now().astimezone().strftime("%Y-%m-%d")
+    return (
+        buffer.getvalue(),
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        f"approved-{stamp}.xlsx",
+    )
+
+
+def download_approved_xlsx() -> tuple[bytes, str, str]:
+    """Build the Excel file, then clear the list from the server."""
+    body, content_type, filename = build_approved_xlsx()
+    clear_approved()
+    return body, content_type, filename
+
+
+def clear_approved_endpoint() -> dict[str, Any]:
+    # Page refresh clears saved approvals — but never mid-run.
+    if run_state["running"]:
+        raise ApiError(400, "A run is active — approved usernames kept.")
+    count = clear_approved()
+    return {"ok": True, "cleared": count,
+            "message": "Approved usernames cleared from the server."}
 
 
 def public_config() -> dict[str, Any]:
@@ -906,6 +1018,8 @@ def status() -> dict[str, Any]:
         "dataset": dataset_summary(),
         "run": run_state,
         "results_count": len(results),
+        "approved_count": len(approved),
+        "approved_last": approved[-1].get("username", "") if approved else "",
     }
 
 
@@ -1493,6 +1607,9 @@ async def run_workflow(bot: str, steps: list[dict[str, Any]], has_header: bool,
             run_state["last_reply"] = text
             run_state["last_reply_time"] = entry["time"]
             add_log(f"Bot reply: {text[:300]}")
+            _msg = getattr(event, "message", None)
+            record_approved(text, row=run_context.get("row"),
+                            message_id=getattr(_msg, "id", None) or getattr(event, "id", None))
             if is_skip_row_reply(text):
                 # Skip-row wins over any wait wording in the same reply.
                 pending_skips.append((time.monotonic(), text, run_context.get("row")))
@@ -2204,6 +2321,16 @@ class Handler(BaseHTTPRequestHandler):
             elif self.command == "POST" and path == "/api/results/clear":
                 self.read_body(limit=1024 * 1024)
                 self.send_json(200, clear_results())
+            elif self.command == "GET" and path == "/api/approved/download.xlsx":
+                body, content_type, filename = build_approved_xlsx()
+                self.send_bytes(
+                    200, body, content_type,
+                    {"Content-Disposition": f'attachment; filename="{filename}"'},
+                )
+                clear_approved()  # downloaded — no longer kept on the server
+            elif self.command == "POST" and path == "/api/approved/clear":
+                self.read_body(limit=1024 * 1024)
+                self.send_json(200, clear_approved_endpoint())
             elif self.command == "POST" and path == "/api/dataset/delete":
                 self.read_body(limit=1024 * 1024)
                 self.send_json(200, delete_dataset())
@@ -2217,6 +2344,7 @@ class Handler(BaseHTTPRequestHandler):
                 "/api/accounts/logout",
                 "/api/upload", "/api/run",
                 "/api/run/stop", "/api/results/clear", "/api/dataset/delete",
+                "/api/approved/download.xlsx", "/api/approved/clear",
             }:
                 raise ApiError(405, "Method not allowed here.")
             else:
