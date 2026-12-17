@@ -294,42 +294,39 @@ run_task: asyncio.Task | None = None
 stop_requested = False
 run_context: dict[str, Any] = {"row": None, "step": None}
 
-# "Delete all contacts & chats" job for the active account.
-# Deletes every dialog (private chats, bots, groups, supergroups,
-# broadcast channels, archived included) with revoke=False — own
-# history removed / group or channel left, private chats are NOT
-# deleted for the other person — and then deletes every contact.
-# Only Saved Messages (the account itself) and Telegram's official
-# service chat (777000) are kept. Deletions run at full speed with
-# NO wait/delay anywhere (Muhammad, 2026-12-17: no waiting at all,
-# as fast as possible): up to DELETE_CONCURRENCY dialogs at once
-# and up to DELETE_CONTACT_CONCURRENCY contact batches at once,
-# zero sleeps in the job. If Telegram returns FloodWait for an
-# item, it is set aside — everything else keeps deleting at full
-# speed — and set-aside items are retried once at the very end
-# without sleeping; still failing then counts as failed.
-# Stop halts new work; the in-flight chunk may finish.
-DELETE_CONCURRENCY = 20  # simultaneous dialog deletions
+# "Delete all contacts" job for the active account.
+# Deletes every contact of the account (chats are NOT touched —
+# Muhammad, 2026-12-17: contacts only). Full speed with NO
+# wait/delay anywhere: contact batches of DELETE_CONTACT_BATCH_SIZE,
+# up to DELETE_CONTACT_CONCURRENCY batches at once, zero sleeps in
+# the job. If Telegram returns FloodWait for a batch, it is set
+# aside — everything else keeps deleting at full speed — and
+# set-aside batches are retried once at the end of the pass
+# without sleeping. After each pass the contact list is re-fetched
+# to verify; anyone still there is deleted again, up to
+# DELETE_CONTACT_PASSES passes, and the summary reports how many
+# remain. Synced phone contacts without a Telegram account are
+# removed too (contacts.resetSaved). Stop halts new batches; an
+# in-flight chunk may finish.
 DELETE_CONTACT_CONCURRENCY = 10  # simultaneous contact batches
 DELETE_CONTACT_BATCH_SIZE = 100
+DELETE_CONTACT_PASSES = 3  # delete + verify passes
 TELEGRAM_SERVICE_ID = 777000
-delete_state: dict[str, Any] = {
+contacts_state: dict[str, Any] = {
     "active": False,
-    "phase": "",
     "total": 0,
     "done": 0,
-    "deleted_chats": 0,
-    "deleted_contacts": 0,
+    "deleted": 0,
     "failed": 0,
+    "remaining": 0,
     "current": "",
-    "waiting": "",
     "stop_requested": False,
     "started_at": None,
     "finished_at": None,
     "summary": "",
     "error": "",
 }
-delete_task: asyncio.Task | None = None
+contacts_task: asyncio.Task | None = None
 
 # Resume position persisted to data/resume.json so even a backend
 # restart resumes where Stop paused. Shape:
@@ -450,7 +447,7 @@ def maybe_auto_update(force: bool = False, timeout: float = 15.0) -> str:
     global _auto_update_last_check, _auto_update_last_fail_log
     if not _auto_update_enabled():
         return ""
-    if run_state["running"] or delete_state["active"]:
+    if run_state["running"] or contacts_state["active"]:
         return ""
     try:
         interval = float(os.environ.get("AUTO_UPDATE_INTERVAL", "30"))
@@ -504,7 +501,7 @@ def _restart_for_update() -> bool:
     """Replace this process with the freshly pulled backend code.
     Only called when no run is active. The new file must compile first;
     a hash guard stops any restart loop. Session/resume live on disk."""
-    if run_state["running"] or delete_state["active"]:
+    if run_state["running"] or contacts_state["active"]:
         return False
     backend_file = Path(__file__).resolve()
     try:
@@ -529,7 +526,7 @@ def check_for_update_in_background() -> None:
     page). At most one background check every 30 seconds, never while
     a run is active, and the status reply is never delayed by git."""
     global _update_thread_running
-    if not _auto_update_enabled() or run_state["running"] or delete_state["active"]:
+    if not _auto_update_enabled() or run_state["running"] or contacts_state["active"]:
         return
     try:
         interval = float(os.environ.get("AUTO_UPDATE_INTERVAL", "30"))
@@ -1055,7 +1052,7 @@ def status() -> dict[str, Any]:
         "bot": config.get("bot", ""),
         "dataset": dataset_summary(),
         "run": run_state,
-        "delete_all": dict(delete_state),
+        "delete_contacts": dict(contacts_state),
         "results_count": len(results),
         "approved_count": len(approved),
         "approved_last": approved[-1].get("username", "") if approved else "",
@@ -1126,9 +1123,9 @@ def _check_account_change_allowed() -> None:
     if run_state["running"]:
         raise ApiError(status_code=400,
                        detail="A run is active — stop it first, then switch accounts.")
-    if delete_state["active"]:
+    if contacts_state["active"]:
         raise ApiError(status_code=400,
-                       detail="Deleting contacts & chats is in progress — stop it first, then switch accounts.")
+                       detail="Deleting contacts is in progress — stop it first, then switch accounts.")
 
 
 def _delete_session_files(session_name: str) -> None:
@@ -1550,71 +1547,20 @@ def delete_dataset() -> dict[str, Any]:
 
 
 # --------------------------------------------------------------------------- #
-# Delete all contacts & chats (active account)
-# Scope: every dialog from iter_dialogs() — private chats, bots,
-# basic groups, supergroups and broadcast channels, archived
-# included — deleted with revoke=False (own history removed, group
-# or channel left; a private chat is not deleted for the other
-# person), then every contact deleted in batches. Only Saved
-# Messages (the account itself) and Telegram's official service
-# chat (777000) are excluded. One failure never stops the job.
+# Delete all contacts (active account) — contacts only, chats untouched
 # --------------------------------------------------------------------------- #
-def _check_delete_allowed() -> None:
+def _check_delete_contacts_allowed() -> None:
     if run_state["running"]:
         raise ApiError(status_code=400,
-                       detail="A run is active — stop it first, then delete contacts & chats.")
-    if delete_state["active"]:
+                       detail="A run is active — stop it first, then delete contacts.")
+    if contacts_state["active"]:
         raise ApiError(status_code=400,
-                       detail="Already deleting contacts & chats — wait for it to finish.")
+                       detail="Already deleting contacts — wait for it to finish.")
     if pending_login is not None:
         raise ApiError(status_code=400,
                        detail="Finish adding the account (or cancel) first.")
     if not active_account():
         raise ApiError(status_code=400, detail="Login to Telegram first.")
-
-
-def _dialog_name(dialog: Any) -> str:
-    name = getattr(dialog, "name", "") or \
-        getattr(getattr(dialog, "entity", None), "title", "") or ""
-    return str(name).strip() or "Unnamed chat"
-
-
-def _dialog_kind(dialog: Any, me_id: Any) -> str | None:
-    """private | bot | group | channel, or None when excluded
-    (Saved Messages / Telegram service chat 777000)."""
-    entity = getattr(dialog, "entity", dialog)
-    entity_id = getattr(entity, "id", None)
-    if getattr(entity, "is_self", False):
-        return None
-    if entity_id is not None and me_id is not None and entity_id == me_id:
-        return None
-    if entity_id == TELEGRAM_SERVICE_ID:
-        return None
-    if getattr(dialog, "is_group", False):
-        return "group"  # basic group or supergroup/megagroup
-    if getattr(dialog, "is_channel", False):
-        return "channel"  # broadcast channel (megagroups are groups)
-    if getattr(dialog, "is_user", False) or entity_id is not None:
-        return "bot" if getattr(entity, "bot", False) else "private"
-    return "private"
-
-
-async def _collect_dialogs(tg: Any, me_id: Any) -> list[tuple[Any, str]]:
-    """Every in-scope dialog of the account, archived included."""
-    dialogs: list[tuple[Any, str]] = []
-    seen: set[Any] = set()
-    async for dialog in tg.iter_dialogs():
-        kind = _dialog_kind(dialog, me_id)
-        if kind is None:
-            continue  # Saved Messages or Telegram service chat — keep
-        entity = getattr(dialog, "entity", dialog)
-        key = (kind, getattr(entity, "id", None) or getattr(dialog, "id", None))
-        if key[1] is not None:
-            if key in seen:
-                continue
-            seen.add(key)
-        dialogs.append((dialog, kind))
-    return dialogs
 
 
 async def _fetch_contacts(tg: Any, me_id: Any) -> list[Any]:
@@ -1636,267 +1582,291 @@ async def _fetch_contacts(tg: Any, me_id: Any) -> list[Any]:
     return contacts
 
 
-def _delete_counts(dialogs: list[tuple[Any, str]], contacts: list[Any]) -> dict[str, int]:
-    counts = {"contacts": len(contacts), "private_chats": 0, "bots": 0,
-              "groups": 0, "channels": 0}
-    for _dialog, kind in dialogs:
-        if kind == "private":
-            counts["private_chats"] += 1
-        elif kind == "bot":
-            counts["bots"] += 1
-        elif kind == "group":
-            counts["groups"] += 1
-        elif kind == "channel":
-            counts["channels"] += 1
-    counts["dialogs"] = len(dialogs)
-    counts["total"] = len(dialogs) + len(contacts)
-    return counts
-
-
-async def _delete_scan_data(tg: Any) -> tuple[list[tuple[Any, str]], list[Any], dict[str, int]]:
-    me = await tg.get_me()
-    me_id = getattr(me, "id", None)
-    dialogs = await _collect_dialogs(tg, me_id)
-    contacts = await _fetch_contacts(tg, me_id)
-    return dialogs, contacts, _delete_counts(dialogs, contacts)
-
-
-async def scan_delete_all() -> dict[str, Any]:
-    """Count contacts + chats of the active account (confirm dialog)."""
-    _check_delete_allowed()
+async def scan_delete_contacts() -> dict[str, Any]:
+    """Count contacts of the active account (confirm dialog)."""
+    _check_delete_contacts_allowed()
     if not await refresh_telegram_state():
         raise ApiError(status_code=400, detail="Not logged in to Telegram. Login first.")
-    _check_delete_allowed()
+    _check_delete_contacts_allowed()
     tg = await get_client()
     try:
-        _dialogs, _contacts, counts = await _delete_scan_data(tg)
+        me = await tg.get_me()
+        contacts = await _fetch_contacts(tg, getattr(me, "id", None))
     except ApiError:
         raise
     except Exception as exc:
         raise ApiError(status_code=400,
-                       detail=f"Could not read contacts & chats: {exc}") from exc
+                       detail=f"Could not read contacts: {exc}") from exc
     account_label = account_name or (
         ("@" + account_username) if account_username else "") or "this account"
-    return {"ok": True, "counts": counts, "account": account_label,
-            "message": (f"{counts['contacts']} contacts and "
-                        f"{counts['dialogs']} chats found.")}
+    return {"ok": True,
+            "counts": {"contacts": len(contacts), "total": len(contacts)},
+            "account": account_label,
+            "message": f"{len(contacts)} contacts found."}
 
 
-def _delete_progress() -> None:
-    delete_state["done"] = (delete_state["deleted_chats"]
-                            + delete_state["deleted_contacts"]
-                            + delete_state["failed"])
+async def _contact_input_user(tg: Any, user: Any) -> Any | None:
+    """InputUser for DeleteContactsRequest, or None if unresolvable.
+
+    Users from GetContacts normally carry an access_hash. When it is
+    missing/zero (a min user), resolve through the client's entity
+    cache instead of sending access_hash=0, which Telegram can
+    silently ignore — the contact then stays undeleted.
+    """
+    access_hash = getattr(user, "access_hash", None)
+    if access_hash:
+        return types.InputUser(user_id=user.id, access_hash=access_hash)
+    for target in (getattr(user, "id", None), user):
+        if target is None:
+            continue
+        try:
+            peer = await tg.get_input_entity(target)
+        except Exception:
+            continue
+        peer_hash = getattr(peer, "access_hash", None)
+        if peer_hash:
+            return types.InputUser(
+                user_id=getattr(peer, "user_id", user.id),
+                access_hash=peer_hash)
+    return None
 
 
-async def delete_all_job() -> None:
-    """Delete every chat, then every contact, of the active account.
+async def delete_contacts_job() -> None:
+    """Delete every contact of the active account, then verify.
 
     Full speed, no waiting anywhere (2026-12-17): zero sleeps in
-    this job; dialogs are deleted DELETE_CONCURRENCY at a time and
-    contact batches DELETE_CONTACT_CONCURRENCY at a time, chunk by
-    chunk. A FloodWait never pauses the job — the item is set
-    aside, everything else keeps deleting, and set-aside items are
-    retried once at the very end (still no sleep); failing again
-    counts as failed. Stop is checked before each chunk and before
-    each item starts; an in-flight chunk may finish.
+    this job; batches of DELETE_CONTACT_BATCH_SIZE run
+    DELETE_CONTACT_CONCURRENCY at a time. A FloodWait never pauses
+    the job — the batch is set aside, everything else keeps
+    deleting, and set-aside batches are retried once at the end of
+    the pass (still no sleep). After each pass contacts are
+    re-fetched; anyone still present is deleted again, up to
+    DELETE_CONTACT_PASSES passes, so the summary can honestly say
+    how many remain. Finally contacts.resetSaved removes synced
+    phone contacts that have no Telegram account. Stop is checked
+    before each chunk and before each batch starts; an in-flight
+    chunk may finish.
     """
     stopped = False
-    deferred_dialogs: list[tuple[Any, str]] = []
-    deferred_batches: list[tuple[int, list[Any]]] = []
     try:
         tg = await get_client()
-        dialogs, contacts, counts = await _delete_scan_data(tg)
-        delete_state["total"] = counts["total"]
-        if not counts["total"]:
-            delete_state["summary"] = "Nothing to delete — no contacts or chats found."
-            add_log("🗑 Delete all: no contacts or chats found on this account.")
+        me = await tg.get_me()
+        me_id = getattr(me, "id", None)
+        contacts = await _fetch_contacts(tg, me_id)
+        total = len(contacts)
+        contacts_state["total"] = total
+        contacts_state["remaining"] = total
+        if not total:
+            contacts_state["summary"] = "No contacts to delete."
+            add_log("🗑 Delete contacts: no contacts found on this account.")
             return
         add_log(
-            "🗑 Deleting everything started — "
-            f"{counts['dialogs']} chats ({counts['private_chats']} private, "
-            f"{counts['bots']} bots, {counts['groups']} groups, "
-            f"{counts['channels']} channels) and {counts['contacts']} contacts. "
-            "Saved Messages and the Telegram service chat are kept.",
-            "warning")
+            f"🗑 Deleting all contacts started — {total} contacts. "
+            "Chats are not touched.", "warning")
+        processed: set[Any] = set()  # original ids attempted at least once
 
-        async def _one_dialog(dialog: Any, kind: str,
-                              final_retry: bool = False) -> str:
-            if delete_state["stop_requested"]:
-                return "stopped"
-            name = _dialog_name(dialog)
-            entity = getattr(dialog, "entity", dialog)
-            delete_state["current"] = name
-            try:
-                # revoke=False: remove own history / leave the group
-                # or channel; never delete a private chat for the
-                # other person.
-                await tg.delete_dialog(entity, revoke=False)
-            except FloodWaitError:
-                if not final_retry:
-                    deferred_dialogs.append((dialog, kind))
-                    add_log(f"⏳ Telegram flood limit on {kind} chat "
-                            f"“{name}” — set aside, will retry at the end. "
-                            "Continuing at full speed.", "warning")
-                    return "deferred"
-                delete_state["failed"] += 1
-                add_log(f"⚠ Could not delete {kind} chat “{name}”: "
-                        "Telegram flood limit again on the final retry.",
-                        "warning")
-                _delete_progress()
-                return "failed"
-            except Exception as exc:
-                delete_state["failed"] += 1
-                add_log(f"⚠ Could not delete {kind} chat “{name}”: {exc}",
-                        "warning")
-                _delete_progress()
-                return "failed"
-            delete_state["deleted_chats"] += 1
-            add_log(f"🗑 Deleted {kind} chat: {name} "
-                    f"({delete_state['deleted_chats'] + delete_state['failed']}"
-                    f"/{counts['dialogs']} chats)")
-            _delete_progress()
-            return "deleted"
-
-        async def _one_batch(offset: int, batch: list[Any],
+        async def _one_batch(batch: list[Any], deferred: list[list[Any]],
                              final_retry: bool = False) -> str:
-            if delete_state["stop_requested"]:
+            if contacts_state["stop_requested"]:
                 return "stopped"
-            delete_state["current"] = (
-                f"Contacts {offset + 1}–{offset + len(batch)} "
-                f"of {len(contacts)}")
+            contacts_state["current"] = f"{len(batch)} contacts"
+            input_users: list[Any] = []
+            unresolved = 0
+            for user in batch:
+                processed.add(getattr(user, "id", None))
+                input_user = await _contact_input_user(tg, user)
+                if input_user is None:
+                    unresolved += 1
+                else:
+                    input_users.append(input_user)
+            if unresolved:
+                contacts_state["failed"] += unresolved
+                add_log(f"⚠ {unresolved} contacts could not be resolved "
+                        "(no access hash) — they may stay. See the "
+                        "remaining count at the end.", "warning")
+            if not input_users:
+                contacts_state["done"] = min(total, len(processed))
+                return "failed"
             try:
-                await tg(functions.contacts.DeleteContactsRequest(id=[
-                    types.InputUser(user_id=user.id,
-                                    access_hash=getattr(user, "access_hash", 0) or 0)
-                    for user in batch
-                ]))
-            except FloodWaitError:
+                await tg(functions.contacts.DeleteContactsRequest(
+                    id=input_users))
+            except FloodWaitError as exc:
                 if not final_retry:
-                    deferred_batches.append((offset, batch))
+                    deferred.append(batch)
                     add_log(f"⏳ Telegram flood limit on {len(batch)} "
-                            "contacts — set aside, will retry at the end. "
-                            "Continuing at full speed.", "warning")
+                            f"contacts (wait {getattr(exc, 'seconds', '?')}s) "
+                            "— set aside, will retry at the end of this "
+                            "pass. Continuing at full speed.", "warning")
                     return "deferred"
-                delete_state["failed"] += len(batch)
-                add_log(f"⚠ Could not delete {len(batch)} contacts: "
-                        "Telegram flood limit again on the final retry.",
-                        "warning")
-                _delete_progress()
+                contacts_state["failed"] += len(input_users)
+                add_log(f"⚠ Could not delete {len(input_users)} contacts: "
+                        f"FloodWaitError: {exc}", "warning")
+                contacts_state["done"] = min(total, len(processed))
                 return "failed"
             except Exception as exc:
-                delete_state["failed"] += len(batch)
-                add_log(f"⚠ Could not delete {len(batch)} contacts: {exc}",
-                        "warning")
-                _delete_progress()
+                contacts_state["failed"] += len(input_users)
+                add_log(f"⚠ Could not delete {len(input_users)} contacts: "
+                        f"{type(exc).__name__}: {exc}", "warning")
+                contacts_state["done"] = min(total, len(processed))
                 return "failed"
-            delete_state["deleted_contacts"] += len(batch)
-            add_log(f"🗑 Deleted {len(batch)} contacts "
-                    f"({delete_state['deleted_contacts']}"
-                    f"/{len(contacts)} contacts)")
-            _delete_progress()
+            contacts_state["deleted"] = min(
+                total, contacts_state["deleted"] + len(input_users))
+            contacts_state["done"] = min(total, len(processed))
+            add_log(f"🗑 Deleted {len(input_users)} contacts "
+                    f"({contacts_state['deleted']}/{total} contacts)")
             return "deleted"
 
-        async def _run_chunks(items: list[Any], size: int,
-                              worker: Any) -> bool:
-            """Run worker over items in concurrent chunks, no delay.
+        async def _run_batches(items: list[list[Any]],
+                               deferred: list[list[Any]],
+                               final_retry: bool = False) -> bool:
+            """Run batches in concurrent chunks, no delay between.
 
             Returns True when Stop cut the work short.
             """
+            size = DELETE_CONTACT_CONCURRENCY
             for start in range(0, len(items), size):
-                if delete_state["stop_requested"]:
+                if contacts_state["stop_requested"]:
                     return True
                 chunk = items[start:start + size]
-                results = await asyncio.gather(
-                    *(worker(item) for item in chunk))
+                results = await asyncio.gather(*(
+                    _one_batch(batch, deferred, final_retry=final_retry)
+                    for batch in chunk))
                 if "stopped" in results:
                     return True
-            return delete_state["stop_requested"] and \
-                delete_state["done"] < counts["total"]
+            return contacts_state["stop_requested"]
 
-        delete_state["phase"] = "chats"
-        stopped = await _run_chunks(
-            dialogs, DELETE_CONCURRENCY,
-            lambda item: _one_dialog(item[0], item[1]))
-
-        if not stopped and contacts:
-            delete_state["phase"] = "contacts"
-            batches = [(i, contacts[i:i + DELETE_CONTACT_BATCH_SIZE])
-                       for i in range(0, len(contacts),
+        current = contacts
+        remaining_contacts: list[Any] = contacts
+        verified = False
+        for pass_no in range(1, DELETE_CONTACT_PASSES + 1):
+            if contacts_state["stop_requested"]:
+                stopped = True
+                break
+            if pass_no > 1:
+                add_log(f"🗑 Verify pass {pass_no}: "
+                        f"{len(current)} contacts still remaining — "
+                        "deleting them again.", "warning")
+                contacts_state["failed"] = 0
+            batches = [current[i:i + DELETE_CONTACT_BATCH_SIZE]
+                       for i in range(0, len(current),
                                       DELETE_CONTACT_BATCH_SIZE)]
-            stopped = await _run_chunks(
-                batches, DELETE_CONTACT_CONCURRENCY,
-                lambda item: _one_batch(item[0], item[1]))
+            deferred: list[list[Any]] = []
+            stopped = await _run_batches(batches, deferred)
+            if not stopped and deferred:
+                add_log("🗑 Retrying "
+                        f"{sum(len(b) for b in deferred)} contacts that "
+                        "hit Telegram's flood limit…", "warning")
+                retry = list(deferred)
+                deferred.clear()
+                stopped = await _run_batches(retry, deferred,
+                                             final_retry=True)
+            if stopped:
+                break
+            # Verify: re-fetch and see who is actually still there.
+            try:
+                remaining_contacts = await _fetch_contacts(tg, me_id)
+                verified = True
+            except Exception as exc:
+                add_log("⚠ Could not verify the contact list: "
+                        f"{type(exc).__name__}: {exc}", "warning")
+                break
+            contacts_state["remaining"] = len(remaining_contacts)
+            contacts_state["deleted"] = max(
+                0, min(total, total - len(remaining_contacts)))
+            contacts_state["done"] = total
+            if not remaining_contacts:
+                break
+            current = remaining_contacts
 
-        # Final retry of flood-limited items — still no sleeping.
-        if not stopped and (deferred_dialogs or deferred_batches):
-            delete_state["phase"] = "retrying flood-limited items"
-            add_log("🗑 Retrying "
-                    f"{len(deferred_dialogs)} chats and "
-                    f"{sum(len(b) for _o, b in deferred_batches)} contacts "
-                    "that hit Telegram's flood limit…", "warning")
-            retry_dialogs = list(deferred_dialogs)
-            retry_batches = list(deferred_batches)
-            deferred_dialogs.clear()
-            deferred_batches.clear()
-            stopped = await _run_chunks(
-                retry_dialogs, DELETE_CONCURRENCY,
-                lambda item: _one_dialog(item[0], item[1],
-                                         final_retry=True))
-            if not stopped and retry_batches:
-                stopped = await _run_chunks(
-                    retry_batches, DELETE_CONTACT_CONCURRENCY,
-                    lambda item: _one_batch(item[0], item[1],
-                                            final_retry=True))
+        if stopped:
+            # One read-only verify so the summary stays honest.
+            try:
+                remaining_contacts = await _fetch_contacts(tg, me_id)
+                verified = True
+                contacts_state["remaining"] = len(remaining_contacts)
+                contacts_state["deleted"] = max(
+                    0, min(total, total - len(remaining_contacts)))
+            except Exception as exc:
+                add_log("⚠ Could not verify the contact list: "
+                        f"{type(exc).__name__}: {exc}", "warning")
+        else:
+            # Synced phone contacts without a Telegram account are
+            # not in GetContacts and DeleteContacts cannot reach
+            # them; contacts.resetSaved removes exactly those.
+            try:
+                await tg(functions.contacts.ResetSavedRequest())
+                add_log("🗑 Removed synced contacts without a "
+                        "Telegram account.")
+            except Exception as exc:
+                add_log("⚠ Could not remove synced contacts without a "
+                        f"Telegram account: {type(exc).__name__}: {exc}",
+                        "warning")
+            if verified:
+                try:
+                    remaining_contacts = await _fetch_contacts(tg, me_id)
+                    contacts_state["remaining"] = len(remaining_contacts)
+                    contacts_state["deleted"] = max(
+                        0, min(total, total - len(remaining_contacts)))
+                except Exception as exc:
+                    add_log("⚠ Could not verify the contact list: "
+                            f"{type(exc).__name__}: {exc}", "warning")
 
-        summary = (f"Deleted {delete_state['deleted_chats']} chats and "
-                   f"{delete_state['deleted_contacts']} contacts"
-                   + (f", {delete_state['failed']} failed"
-                      if delete_state["failed"] else "")
-                   + (" — stopped early, the rest were not touched."
-                      if stopped else "."))
-        delete_state["summary"] = summary
-        add_log(f"🗑 Delete all {'stopped' if stopped else 'finished'}: {summary}",
-                "warning" if stopped or delete_state["failed"] else "info")
+        remaining = contacts_state["remaining"]
+        if stopped:
+            summary = (f"Deleted {contacts_state['deleted']} contacts, "
+                       f"{remaining} still remaining — stopped early, "
+                       "the rest were not touched.")
+        elif remaining:
+            contacts_state["failed"] = remaining
+            summary = (f"Deleted {contacts_state['deleted']} contacts, "
+                       f"{remaining} still remaining (see log).")
+        else:
+            contacts_state["failed"] = 0
+            summary = (f"Deleted {contacts_state['deleted']} contacts. "
+                       "0 remaining.")
+        contacts_state["summary"] = summary
+        add_log(f"🗑 Delete contacts {'stopped' if stopped else 'finished'}: "
+                f"{summary}",
+                "warning" if stopped or remaining else "info")
     except Exception as exc:
-        delete_state["error"] = str(exc)
-        delete_state["summary"] = f"Deleting stopped with a problem: {exc}"
-        add_log(f"🗑 Delete all problem: {exc}", "error")
+        contacts_state["error"] = str(exc)
+        contacts_state["summary"] = (
+            f"Deleting contacts stopped with a problem: {exc}")
+        add_log(f"🗑 Delete contacts problem: "
+                f"{type(exc).__name__}: {exc}", "error")
     finally:
-        delete_state["active"] = False
-        delete_state["phase"] = ""
-        delete_state["current"] = ""
-        delete_state["waiting"] = ""
-        _delete_progress()
-        delete_state["finished_at"] = now_text()
+        contacts_state["active"] = False
+        contacts_state["current"] = ""
+        contacts_state["finished_at"] = now_text()
 
 
-async def start_delete_all(payload: dict[str, Any]) -> dict[str, Any]:
-    global delete_task
-    _check_delete_allowed()
+async def start_delete_contacts(payload: dict[str, Any]) -> dict[str, Any]:
+    global contacts_task
+    _check_delete_contacts_allowed()
     if not await refresh_telegram_state():
         raise ApiError(status_code=400, detail="Not logged in to Telegram. Login first.")
-    _check_delete_allowed()
+    _check_delete_contacts_allowed()
     # No await between this check and marking active — no double start.
-    delete_state.update({
-        "active": True, "phase": "", "total": 0, "done": 0,
-        "deleted_chats": 0, "deleted_contacts": 0, "failed": 0,
-        "current": "", "waiting": "", "stop_requested": False,
+    contacts_state.update({
+        "active": True, "total": 0, "done": 0,
+        "deleted": 0, "failed": 0, "remaining": 0,
+        "current": "", "stop_requested": False,
         "started_at": now_text(), "finished_at": None,
         "summary": "", "error": "",
     })
-    delete_task = asyncio.create_task(delete_all_job())
-    return {"ok": True, "message": "Deleting all contacts & chats started.",
-            "delete_all": dict(delete_state)}
+    contacts_task = asyncio.create_task(delete_contacts_job())
+    return {"ok": True, "message": "Deleting all contacts started.",
+            "delete_contacts": dict(contacts_state)}
 
 
-def stop_delete_all() -> dict[str, Any]:
-    if not delete_state["active"]:
+def stop_delete_contacts() -> dict[str, Any]:
+    if not contacts_state["active"]:
         return {"ok": True, "message": "Not deleting right now.",
-                "delete_all": dict(delete_state)}
-    delete_state["stop_requested"] = True
-    add_log("Stop pressed — deleting will halt after the current batch.", "warning")
+                "delete_contacts": dict(contacts_state)}
+    contacts_state["stop_requested"] = True
+    add_log("Stop pressed — deleting contacts will halt after the current batch.", "warning")
     return {"ok": True, "message": "Stopping… it will halt after the current batch.",
-            "delete_all": dict(delete_state)}
+            "delete_contacts": dict(contacts_state)}
 
 
 # --------------------------------------------------------------------------- #
@@ -2381,9 +2351,9 @@ async def start_run(payload: dict[str, Any]) -> dict[str, Any]:
     global run_task, stop_requested
     if run_state["running"]:
         raise ApiError(status_code=400, detail="A run is already active.")
-    if delete_state["active"]:
+    if contacts_state["active"]:
         raise ApiError(status_code=400,
-                       detail="Deleting contacts & chats is in progress — wait for it to finish, then start.")
+                       detail="Deleting contacts is in progress — wait for it to finish, then start.")
     bot = payload_str(payload, "bot").strip()
     has_header = False
     reply_wait = payload.get("reply_wait", 5)
@@ -2443,7 +2413,7 @@ def get_logs(since: int = 0) -> dict[str, Any]:
         "ok": True,
         "logs": [entry for entry in logs if entry["id"] > since],
         "run": run_state,
-        "delete_all": dict(delete_state),
+        "delete_contacts": dict(contacts_state),
         "telegram_state": telegram_state,
         "results_count": len(results),
     }
@@ -2731,15 +2701,15 @@ class Handler(BaseHTTPRequestHandler):
             elif self.command == "POST" and path == "/api/dataset/delete":
                 self.read_body(limit=1024 * 1024)
                 self.send_json(200, delete_dataset())
-            elif self.command == "POST" and path == "/api/delete-all/scan":
+            elif self.command == "POST" and path == "/api/contacts/scan":
                 self.read_body(limit=1024 * 1024)
-                self.send_json(200, run_on_telegram_loop(scan_delete_all(), timeout=300))
-            elif self.command == "POST" and path == "/api/delete-all":
+                self.send_json(200, run_on_telegram_loop(scan_delete_contacts(), timeout=300))
+            elif self.command == "POST" and path == "/api/contacts/delete-all":
                 payload = self.read_json()
-                self.send_json(200, run_on_telegram_loop(start_delete_all(payload), timeout=120))
-            elif self.command == "POST" and path == "/api/delete-all/stop":
+                self.send_json(200, run_on_telegram_loop(start_delete_contacts(payload), timeout=120))
+            elif self.command == "POST" and path == "/api/contacts/delete-all/stop":
                 self.read_body(limit=1024 * 1024)
-                self.send_json(200, stop_delete_all())
+                self.send_json(200, stop_delete_contacts())
             elif path in {
                 "/", "/api/health", "/api/status", "/api/config", "/api/dataset",
                 "/api/logs", "/api/results/download", "/api/validate",
@@ -2751,8 +2721,8 @@ class Handler(BaseHTTPRequestHandler):
                 "/api/upload", "/api/run",
                 "/api/run/stop", "/api/results/clear", "/api/dataset/delete",
                 "/api/approved/download.xlsx", "/api/approved/clear",
-                "/api/delete-all/scan", "/api/delete-all",
-                "/api/delete-all/stop",
+                "/api/contacts/scan", "/api/contacts/delete-all",
+                "/api/contacts/delete-all/stop",
             }:
                 raise ApiError(405, "Method not allowed here.")
             else:

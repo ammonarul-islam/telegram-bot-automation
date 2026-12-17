@@ -86,7 +86,7 @@
   .active-badge{color:#4ade80;font-size:13px;font-weight:800;white-space:nowrap}
   .account-logout{background:transparent;border:1px solid #dc2626;color:#fca5a5;padding:8px 10px;min-height:40px;font-size:13px;flex:0 0 auto}
   .add-account{width:100%;margin-top:4px}
-  .delete-all{width:100%;margin-top:14px}
+  .delete-contacts{width:100%;margin-top:14px}
   .delete-status{margin:8px 0 0}
 </style>
 </head>
@@ -111,8 +111,8 @@
         </div>
         <button class="ghost" id="logoutProfile">Logout</button>
       </div>
-      <button class="danger delete-all" id="deleteAllBtn">🗑 Delete all contacts &amp; chats</button>
-      <p class="hint delete-status" id="deleteAllStatus"></p>
+      <button class="danger delete-contacts" id="deleteContactsBtn">🗑 Delete all contacts</button>
+      <p class="hint delete-status" id="deleteContactsStatus"></p>
     </div>
   </div>
 
@@ -480,7 +480,7 @@ function renderAccountList(){
   accountListKey = key;
   $("switcherWarn").style.display = (runActive || deleteActive) ? "" : "none";
   $("switcherWarn").textContent = deleteActive
-    ? "Deleting contacts & chats is in progress — stop it first, then switch accounts."
+    ? "Deleting contacts is in progress — stop it first, then switch accounts."
     : "A run is active — stop it first, then switch accounts.";
   $("addAccountBtn").disabled = runActive || deleteActive;
   $("accountList").innerHTML = accounts.map(a => {
@@ -572,28 +572,28 @@ async function doLogout(){
 }
 $("logoutProfile").addEventListener("click", doLogout);
 
-/* ---------- delete all contacts & chats ---------- */
+/* ---------- delete all contacts ---------- */
 function renderDelete(){
   const da = deleteState || {};
-  const btn = $("deleteAllBtn");
+  const btn = $("deleteContactsBtn");
   if(deleteActive){
     btn.disabled = !!da.stop_requested;
     btn.textContent = da.stop_requested
       ? `■ Stopping… (${da.done || 0}/${da.total || 0})`
       : `■ Stop deleting (${da.done || 0}/${da.total || 0})`;
-    $("deleteAllStatus").textContent =
-      `Deleting ${da.phase === "contacts" ? "contacts" : "chats"}… ${da.done || 0}/${da.total || 0}` +
+    $("deleteContactsStatus").textContent =
+      `Deleting contacts… ${da.done || 0}/${da.total || 0}` +
       (da.current ? ` — now: ${da.current}` : "");
   }else{
     btn.disabled = runActive || deleteBusy;
-    btn.textContent = deleteBusy ? "Checking contacts & chats…" : "🗑 Delete all contacts & chats";
-    $("deleteAllStatus").textContent = da.summary || "";
+    btn.textContent = deleteBusy ? "Checking contacts…" : "🗑 Delete all contacts";
+    $("deleteContactsStatus").textContent = da.summary || "";
   }
 }
-$("deleteAllBtn").addEventListener("click", async () => {
+$("deleteContactsBtn").addEventListener("click", async () => {
   if(deleteActive){
     try{
-      const data = await api("/api/delete-all/stop", { method:"POST", json:{} });
+      const data = await api("/api/contacts/delete-all/stop", { method:"POST", json:{} });
       pushLog(data.message);
     }catch(err){ pushLog(err.message); }
     refreshStatus();
@@ -603,31 +603,35 @@ $("deleteAllBtn").addEventListener("click", async () => {
   deleteBusy = true;
   renderDelete();
   try{
-    const scan = await api("/api/delete-all/scan", { method:"POST", json:{} });
+    const scan = await api("/api/contacts/scan", { method:"POST", json:{} });
     const c = scan.counts || {};
-    if(!c.total){
-      alert("Nothing to delete — no contacts or chats on this account.");
-      pushLog("Delete all: no contacts or chats found on this account.");
+    if(!c.contacts){
+      alert("No contacts to delete on this account.");
+      pushLog("Delete contacts: no contacts found on this account.");
       return;
     }
     const ok = confirm(
-      `Delete EVERYTHING on this account?\n\n` +
-      `Contacts: ${c.contacts || 0}\n` +
-      `Private chats: ${c.private_chats || 0}\n` +
-      `Bots: ${c.bots || 0}\n` +
-      `Groups: ${c.groups || 0}\n` +
-      `Channels: ${c.channels || 0}\n\n` +
-      "All contacts will be deleted. All chats, groups, channels and bots " +
-      "will be deleted/left. Only Saved Messages and the Telegram service " +
-      "chat are kept.\n\nThis cannot be undone.");
+      `Delete all contacts on this account?
+
+` +
+      `Contacts: ${c.contacts || 0}
+
+` +
+      "All contacts will be deleted, including synced phone contacts " +
+      "without a Telegram account. Chats are not touched.\n\n" +
+      "This cannot be undone.");
     if(!ok) return;
     const sure = confirm(
-      `Are you absolutely sure?\n\n` +
-      `This will delete ${c.contacts || 0} contacts and ${c.dialogs || 0} chats ` +
-      `from ${scan.account || "this account"}.\n\n` +
+      `Are you absolutely sure?
+
+` +
+      `This will delete ${c.contacts || 0} contacts ` +
+      `from ${scan.account || "this account"}.
+
+` +
       "There is no way to get them back.");
     if(!sure) return;
-    const data = await api("/api/delete-all", { method:"POST", json:{} });
+    const data = await api("/api/contacts/delete-all", { method:"POST", json:{} });
     pushLog(data.message);
   }catch(err){ pushLog(err.message); alert(err.message); }
   finally{ deleteBusy = false; refreshStatus(); }
@@ -695,7 +699,7 @@ function renderLive(s){
   const run = s.run || {};
   const running = !!run.running;
   runActive = running;
-  deleteState = s.delete_all || {};
+  deleteState = s.delete_contacts || {};
   deleteActive = !!deleteState.active;
   $("deleteFile").disabled = running || !(dataset && dataset.filename);
   $("switchBtn").disabled = running || deleteActive;
@@ -727,7 +731,7 @@ function renderLive(s){
   }else if(running){
     $("liveStatus").textContent = "▶ Running…";
   }else if(deleteActive){
-    $("liveStatus").textContent = `🗑 Deleting contacts & chats… ${deleteState.done || 0}/${deleteState.total || 0}`;
+    $("liveStatus").textContent = `🗑 Deleting contacts… ${deleteState.done || 0}/${deleteState.total || 0}`;
   }else if(userPaused){
     $("liveStatus").textContent = `⏸ Paused at row ${run.resume_row ?? "?"}, ${run.resume_step_label || "next step"} — press Resume to continue from here.`;
   }else if(run.finished_at){
@@ -760,7 +764,7 @@ function renderLive(s){
 async function refreshStatus(){
   try{
     const s = await api("/api/status");
-    deleteState = s.delete_all || {};
+    deleteState = s.delete_contacts || {};
     deleteActive = !!deleteState.active;
     if(s.telegram){
       $("telegramStatus").textContent = telegramStateText(s.telegram.state, s.telegram.phone_masked)
@@ -790,7 +794,7 @@ async function clearApprovedOnLoad(){
   approvedClearedOnLoad = true;
   try{
     const s = await api("/api/status");
-    if((s.run && s.run.running) || (s.delete_all && s.delete_all.active)) return;  // work in progress — keep approvals
+    if((s.run && s.run.running) || (s.delete_contacts && s.delete_contacts.active)) return;  // work in progress — keep approvals
     await api("/api/approved/clear", { method:"POST", json:{} });
   }catch(err){ /* old backend / offline — nothing to clear */ }
 }

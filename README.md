@@ -50,7 +50,7 @@ cd ~/telegram-bot-automation && python3 backend/task.py
 
 **Multiple accounts:** profile card-এর উপরে ডানদিকে **⇄ Switch** button — ওখান থেকে ৩-৪টা (সর্বোচ্চ ১০টা) Telegram account login করে switch করা যাবে। প্রতিটা account-এর session backend-এর `data/` folder-এই থাকে, GitHub-এ যায় না। কাজ চলার সময় switch করা যাবে না — আগে Stop করতে হবে।
 
-**Delete all contacts & chats:** login করা account-এর profile card-এ **🗑 Delete all contacts & chats** button — click করলে আগে কয়টা contact, private chat, bot, group আর channel আছে গুনে দেখিয়ে দুইবার confirm চাইবে, তারপর ওই account-এর সব contact delete করে দেবে আর সব chat/group/channel/bot (archived-সহ) delete/leave করে দেবে। শুধু Saved Messages আর Telegram-এর service chat থাকবে। এটা undo করা যায় না। চলার সময় **■ Stop deleting** দিয়ে মাঝপথে থামানো যাবে।
+**Delete all contacts:** login করা account-এর profile card-এ **🗑 Delete all contacts** button — click করলে আগে কয়টা contact আছে গুনে দেখিয়ে দুইবার confirm চাইবে, তারপর ওই account-এর সব contact delete করে দেবে (Telegram account নেই এমন synced phone contact-সহ)। Chat-এ হাত পড়বে না। Delete-এর পর আবার গুনে যাচাই করে summary-তে বলবে কয়টা বাকি রইল। এটা undo করা যায় না। চলার সময় **■ Stop deleting** দিয়ে মাঝপথে থামানো যাবে। Phone-এ Telegram-এর Sync Contacts চালু থাকলে contact আবার ফিরে আসতে পারে — আগে Settings → Privacy and Security → Data Settings থেকে Sync Contacts বন্ধ করে নাও।
 
 প্রথমবার project-টা ফোনে না থাকলে একবার clone করে নাও:
 
