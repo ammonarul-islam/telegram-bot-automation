@@ -86,8 +86,8 @@
   .active-badge{color:#4ade80;font-size:13px;font-weight:800;white-space:nowrap}
   .account-logout{background:transparent;border:1px solid #dc2626;color:#fca5a5;padding:8px 10px;min-height:40px;font-size:13px;flex:0 0 auto}
   .add-account{width:100%;margin-top:4px}
-  .leave-groups{width:100%;margin-top:14px}
-  .leave-status{margin:8px 0 0}
+  .delete-all{width:100%;margin-top:14px}
+  .delete-status{margin:8px 0 0}
 </style>
 </head>
 <body>
@@ -111,8 +111,8 @@
         </div>
         <button class="ghost" id="logoutProfile">Logout</button>
       </div>
-      <button class="danger leave-groups" id="leaveGroupsBtn">🚪 Leave all groups</button>
-      <p class="hint leave-status" id="leaveGroupsStatus"></p>
+      <button class="danger delete-all" id="deleteAllBtn">🗑 Delete all contacts &amp; chats</button>
+      <p class="hint delete-status" id="deleteAllStatus"></p>
     </div>
   </div>
 
@@ -248,9 +248,9 @@ let activeAccountId = null;
 let addMode = false;
 let reloginAccountId = null;
 let runActive = false;
-let leaveActive = false;
-let leaveBusy = false;
-let leaveState = {};
+let deleteActive = false;
+let deleteBusy = false;
+let deleteState = {};
 let lastLogId = 0;
 let logLines = [];
 
@@ -451,8 +451,8 @@ function renderTelegram(t){
   $("loginHeading").textContent = addMode ? "Add Telegram account"
     : reloginAccountId ? "Login again"
     : "1. Telegram Login";
-  $("switchBtn").disabled = runActive || leaveActive;
-  $("logoutProfile").disabled = runActive || leaveActive;
+  $("switchBtn").disabled = runActive || deleteActive;
+  $("logoutProfile").disabled = runActive || deleteActive;
   if($("switcherModal").classList.contains("show")) renderAccountList();
   if(!loggedIn){ if(!addMode) avatarKey = ""; return; }
   const account = t.account || {};
@@ -475,14 +475,14 @@ function renderTelegram(t){
 }
 let accountListKey = "";
 function renderAccountList(){
-  const key = JSON.stringify(accounts) + "|" + runActive + "|" + leaveActive;
+  const key = JSON.stringify(accounts) + "|" + runActive + "|" + deleteActive;
   if(key === accountListKey && $("accountList").innerHTML) return;
   accountListKey = key;
-  $("switcherWarn").style.display = (runActive || leaveActive) ? "" : "none";
-  $("switcherWarn").textContent = leaveActive
-    ? "Leaving groups is in progress — stop it first, then switch accounts."
+  $("switcherWarn").style.display = (runActive || deleteActive) ? "" : "none";
+  $("switcherWarn").textContent = deleteActive
+    ? "Deleting contacts & chats is in progress — stop it first, then switch accounts."
     : "A run is active — stop it first, then switch accounts.";
-  $("addAccountBtn").disabled = runActive || leaveActive;
+  $("addAccountBtn").disabled = runActive || deleteActive;
   $("accountList").innerHTML = accounts.map(a => {
     const name = a.name || a.phone_masked || "Telegram account";
     const sub = [a.username ? "@" + a.username : "", a.name ? a.phone_masked : "",
@@ -495,8 +495,8 @@ function renderAccountList(){
         <div class="account-sub">${esc(sub)}</div>
       </div>
       ${a.active ? '<span class="active-badge">✓ Active</span>'
-                 : `<button class="ghost" data-switch="${esc(a.id)}" ${(runActive || leaveActive) ? "disabled" : ""}>Switch</button>`}
-      <button class="account-logout" data-logout="${esc(a.id)}" ${(runActive || leaveActive) ? "disabled" : ""}>Logout</button>
+                 : `<button class="ghost" data-switch="${esc(a.id)}" ${(runActive || deleteActive) ? "disabled" : ""}>Switch</button>`}
+      <button class="account-logout" data-logout="${esc(a.id)}" ${(runActive || deleteActive) ? "disabled" : ""}>Logout</button>
     </div>`;
   }).join("") || '<p class="hint">No accounts yet.</p>';
   document.querySelectorAll("[data-switch]").forEach(btn =>
@@ -572,55 +572,65 @@ async function doLogout(){
 }
 $("logoutProfile").addEventListener("click", doLogout);
 
-/* ---------- leave all groups ---------- */
-function renderLeave(){
-  const lg = leaveState || {};
-  const btn = $("leaveGroupsBtn");
-  if(leaveActive){
-    btn.disabled = !!lg.stop_requested;
-    btn.textContent = lg.stop_requested
-      ? `■ Stopping… (${lg.done || 0}/${lg.total || 0})`
-      : `■ Stop leaving (${lg.done || 0}/${lg.total || 0})`;
-    $("leaveGroupsStatus").textContent =
-      `Leaving groups… ${lg.done || 0}/${lg.total || 0}` +
-      (lg.current ? ` — now: ${lg.current}` : "");
+/* ---------- delete all contacts & chats ---------- */
+function renderDelete(){
+  const da = deleteState || {};
+  const btn = $("deleteAllBtn");
+  if(deleteActive){
+    btn.disabled = !!da.stop_requested;
+    btn.textContent = da.stop_requested
+      ? `■ Stopping… (${da.done || 0}/${da.total || 0})`
+      : `■ Stop deleting (${da.done || 0}/${da.total || 0})`;
+    $("deleteAllStatus").textContent =
+      `Deleting ${da.phase === "contacts" ? "contacts" : "chats"}… ${da.done || 0}/${da.total || 0}` +
+      (da.current ? ` — now: ${da.current}` : "");
   }else{
-    btn.disabled = runActive || leaveBusy;
-    btn.textContent = leaveBusy ? "Checking groups…" : "🚪 Leave all groups";
-    $("leaveGroupsStatus").textContent = lg.summary || "";
+    btn.disabled = runActive || deleteBusy;
+    btn.textContent = deleteBusy ? "Checking contacts & chats…" : "🗑 Delete all contacts & chats";
+    $("deleteAllStatus").textContent = da.summary || "";
   }
 }
-$("leaveGroupsBtn").addEventListener("click", async () => {
-  if(leaveActive){
+$("deleteAllBtn").addEventListener("click", async () => {
+  if(deleteActive){
     try{
-      const data = await api("/api/groups/leave-all/stop", { method:"POST", json:{} });
+      const data = await api("/api/delete-all/stop", { method:"POST", json:{} });
       pushLog(data.message);
     }catch(err){ pushLog(err.message); }
     refreshStatus();
     return;
   }
-  if(leaveBusy || runActive) return;
-  leaveBusy = true;
-  renderLeave();
+  if(deleteBusy || runActive) return;
+  deleteBusy = true;
+  renderDelete();
   try{
-    const scan = await api("/api/groups/scan", { method:"POST", json:{} });
-    const count = scan.count || 0;
-    if(!count){
-      alert("No groups to leave on this account.");
-      pushLog("Leave all groups: no groups found on this account.");
+    const scan = await api("/api/delete-all/scan", { method:"POST", json:{} });
+    const c = scan.counts || {};
+    if(!c.total){
+      alert("Nothing to delete — no contacts or chats on this account.");
+      pushLog("Delete all: no contacts or chats found on this account.");
       return;
     }
-    const sample = (scan.sample || []).slice(0, 5);
     const ok = confirm(
-      `Leave all ${count} groups on this account?\n\n` +
-      (sample.length ? `For example: ${sample.join(", ")}${count > sample.length ? ", …" : ""}\n\n` : "") +
-      "Broadcast channels, bots and private chats will NOT be touched.\n\n" +
-      "This cannot be undone.");
+      `Delete EVERYTHING on this account?\n\n` +
+      `Contacts: ${c.contacts || 0}\n` +
+      `Private chats: ${c.private_chats || 0}\n` +
+      `Bots: ${c.bots || 0}\n` +
+      `Groups: ${c.groups || 0}\n` +
+      `Channels: ${c.channels || 0}\n\n` +
+      "All contacts will be deleted. All chats, groups, channels and bots " +
+      "will be deleted/left. Only Saved Messages and the Telegram service " +
+      "chat are kept.\n\nThis cannot be undone.");
     if(!ok) return;
-    const data = await api("/api/groups/leave-all", { method:"POST", json:{} });
+    const sure = confirm(
+      `Are you absolutely sure?\n\n` +
+      `This will delete ${c.contacts || 0} contacts and ${c.dialogs || 0} chats ` +
+      `from ${scan.account || "this account"}.\n\n` +
+      "There is no way to get them back.");
+    if(!sure) return;
+    const data = await api("/api/delete-all", { method:"POST", json:{} });
     pushLog(data.message);
   }catch(err){ pushLog(err.message); alert(err.message); }
-  finally{ leaveBusy = false; refreshStatus(); }
+  finally{ deleteBusy = false; refreshStatus(); }
 });
 
 /* ---------- run / stop / results ---------- */
@@ -685,12 +695,12 @@ function renderLive(s){
   const run = s.run || {};
   const running = !!run.running;
   runActive = running;
-  leaveState = s.leave_groups || {};
-  leaveActive = !!leaveState.active;
+  deleteState = s.delete_all || {};
+  deleteActive = !!deleteState.active;
   $("deleteFile").disabled = running || !(dataset && dataset.filename);
-  $("switchBtn").disabled = running || leaveActive;
-  $("logoutProfile").disabled = running || leaveActive;
-  renderLeave();
+  $("switchBtn").disabled = running || deleteActive;
+  $("logoutProfile").disabled = running || deleteActive;
+  renderDelete();
   if($("switcherModal").classList.contains("show")) renderAccountList();
   const paused = running && !!run.paused;
   const userPaused = !running && !!run.user_paused;
@@ -703,7 +713,7 @@ function renderLive(s){
     banner.textContent = "";
     banner.className = "paused-banner";
   }
-  $("runBtn").disabled = running || leaveActive;
+  $("runBtn").disabled = running || deleteActive;
   $("runBtn").textContent = running ? "▶ Running…" : userPaused ? "▶ Resume" : "▶ Start";
   $("stopBtn").disabled = !running || !!run.stop_requested;
   $("stopBtn").textContent = running && run.stop_requested ? "■ Pausing…" : "■ Stop";
@@ -716,8 +726,8 @@ function renderLive(s){
     $("liveStatus").textContent = "⏸ Pausing…";
   }else if(running){
     $("liveStatus").textContent = "▶ Running…";
-  }else if(leaveActive){
-    $("liveStatus").textContent = `🚪 Leaving groups… ${leaveState.done || 0}/${leaveState.total || 0}`;
+  }else if(deleteActive){
+    $("liveStatus").textContent = `🗑 Deleting contacts & chats… ${deleteState.done || 0}/${deleteState.total || 0}`;
   }else if(userPaused){
     $("liveStatus").textContent = `⏸ Paused at row ${run.resume_row ?? "?"}, ${run.resume_step_label || "next step"} — press Resume to continue from here.`;
   }else if(run.finished_at){
@@ -750,8 +760,8 @@ function renderLive(s){
 async function refreshStatus(){
   try{
     const s = await api("/api/status");
-    leaveState = s.leave_groups || {};
-    leaveActive = !!leaveState.active;
+    deleteState = s.delete_all || {};
+    deleteActive = !!deleteState.active;
     if(s.telegram){
       $("telegramStatus").textContent = telegramStateText(s.telegram.state, s.telegram.phone_masked)
         + (s.telegram.error ? " (" + s.telegram.error + ")" : "");
@@ -780,7 +790,7 @@ async function clearApprovedOnLoad(){
   approvedClearedOnLoad = true;
   try{
     const s = await api("/api/status");
-    if((s.run && s.run.running) || (s.leave_groups && s.leave_groups.active)) return;  // work in progress — keep approvals
+    if((s.run && s.run.running) || (s.delete_all && s.delete_all.active)) return;  // work in progress — keep approvals
     await api("/api/approved/clear", { method:"POST", json:{} });
   }catch(err){ /* old backend / offline — nothing to clear */ }
 }
