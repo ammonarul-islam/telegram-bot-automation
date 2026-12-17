@@ -293,6 +293,27 @@ run_task: asyncio.Task | None = None
 stop_requested = False
 run_context: dict[str, Any] = {"row": None, "step": None}
 
+# "Leave all groups" job for the active account. Groups only
+# (basic groups + supergroups) — broadcast channels, bots and
+# private chats are never touched. One group at a time with a
+# small delay; Stop halts after the current group.
+LEAVE_GROUP_DELAY = 1.5  # seconds between leaves (flood safety)
+LEAVE_FLOOD_MAX_RETRIES = 5
+leave_state: dict[str, Any] = {
+    "active": False,
+    "total": 0,
+    "done": 0,
+    "left": 0,
+    "failed": 0,
+    "current": "",
+    "stop_requested": False,
+    "started_at": None,
+    "finished_at": None,
+    "summary": "",
+    "error": "",
+}
+leave_task: asyncio.Task | None = None
+
 # Resume position persisted to data/resume.json so even a backend
 # restart resumes where Stop paused. Shape:
 # {row, step} = 0-based NEXT row/step to send, phase "steps"|"final",
@@ -412,7 +433,7 @@ def maybe_auto_update(force: bool = False, timeout: float = 15.0) -> str:
     global _auto_update_last_check, _auto_update_last_fail_log
     if not _auto_update_enabled():
         return ""
-    if run_state["running"]:
+    if run_state["running"] or leave_state["active"]:
         return ""
     try:
         interval = float(os.environ.get("AUTO_UPDATE_INTERVAL", "30"))
@@ -466,7 +487,7 @@ def _restart_for_update() -> bool:
     """Replace this process with the freshly pulled backend code.
     Only called when no run is active. The new file must compile first;
     a hash guard stops any restart loop. Session/resume live on disk."""
-    if run_state["running"]:
+    if run_state["running"] or leave_state["active"]:
         return False
     backend_file = Path(__file__).resolve()
     try:
@@ -491,7 +512,7 @@ def check_for_update_in_background() -> None:
     page). At most one background check every 30 seconds, never while
     a run is active, and the status reply is never delayed by git."""
     global _update_thread_running
-    if not _auto_update_enabled() or run_state["running"]:
+    if not _auto_update_enabled() or run_state["running"] or leave_state["active"]:
         return
     try:
         interval = float(os.environ.get("AUTO_UPDATE_INTERVAL", "30"))
@@ -1017,6 +1038,7 @@ def status() -> dict[str, Any]:
         "bot": config.get("bot", ""),
         "dataset": dataset_summary(),
         "run": run_state,
+        "leave_groups": dict(leave_state),
         "results_count": len(results),
         "approved_count": len(approved),
         "approved_last": approved[-1].get("username", "") if approved else "",
@@ -1087,6 +1109,9 @@ def _check_account_change_allowed() -> None:
     if run_state["running"]:
         raise ApiError(status_code=400,
                        detail="A run is active — stop it first, then switch accounts.")
+    if leave_state["active"]:
+        raise ApiError(status_code=400,
+                       detail="Leaving groups is in progress — stop it first, then switch accounts.")
 
 
 def _delete_session_files(session_name: str) -> None:
@@ -1281,6 +1306,7 @@ async def verify(payload: dict[str, Any]) -> dict[str, Any]:
 
 
 async def cancel_add_account(payload: dict[str, Any]) -> dict[str, Any]:
+    _check_account_change_allowed()
     async with await get_client_lock():
         if pending_login is not None:
             await _cancel_pending_locked()
@@ -1504,6 +1530,187 @@ def delete_dataset() -> dict[str, Any]:
     add_log("Excel file deleted from backend.")
     return {"ok": True, "message": "Excel file deleted from backend.",
             "dataset": dataset_summary()}
+
+
+# --------------------------------------------------------------------------- #
+# Leave all groups (active account)
+# Scope: groups only — Telethon dialog.is_group is True for basic
+# groups and supergroups/megagroups, False for broadcast channels,
+# bots and private chats, so those are never touched. iter_dialogs()
+# with no folder/archived argument returns every dialog, archived
+# groups included. Groups the account created are included too; if
+# Telegram refuses a leave it is recorded as failed and the job
+# continues with the next group.
+# --------------------------------------------------------------------------- #
+def _check_leave_allowed() -> None:
+    if run_state["running"]:
+        raise ApiError(status_code=400,
+                       detail="A run is active — stop it first, then leave groups.")
+    if leave_state["active"]:
+        raise ApiError(status_code=400,
+                       detail="Already leaving groups — wait for it to finish.")
+    if pending_login is not None:
+        raise ApiError(status_code=400,
+                       detail="Finish adding the account (or cancel) first.")
+    if not active_account():
+        raise ApiError(status_code=400, detail="Login to Telegram first.")
+
+
+def _group_name(dialog: Any) -> str:
+    name = getattr(dialog, "name", "") or \
+        getattr(getattr(dialog, "entity", None), "title", "") or ""
+    return str(name).strip() or "Unnamed group"
+
+
+async def _collect_group_dialogs(tg: Any) -> list[Any]:
+    """All group dialogs of the account, archived ones included."""
+    groups: list[Any] = []
+    seen: set[Any] = set()
+    async for dialog in tg.iter_dialogs():
+        if not getattr(dialog, "is_group", False):
+            continue  # broadcast channel, bot or private chat — skip
+        key = getattr(dialog, "id", None)
+        if key is not None:
+            if key in seen:
+                continue
+            seen.add(key)
+        groups.append(dialog)
+    return groups
+
+
+async def scan_groups() -> dict[str, Any]:
+    """Count the active account's groups (for the confirm dialog)."""
+    _check_leave_allowed()
+    if not await refresh_telegram_state():
+        raise ApiError(status_code=400, detail="Not logged in to Telegram. Login first.")
+    _check_leave_allowed()
+    tg = await get_client()
+    try:
+        groups = await _collect_group_dialogs(tg)
+    except ApiError:
+        raise
+    except Exception as exc:
+        raise ApiError(status_code=400,
+                       detail=f"Could not read the group list: {exc}") from exc
+    names = [_group_name(g) for g in groups]
+    return {"ok": True, "count": len(groups), "sample": names[:10],
+            "message": f"{len(groups)} groups found."}
+
+
+async def _leave_sleep(seconds: float) -> None:
+    """Sleep in small chunks so Stop reacts quickly."""
+    end = time.monotonic() + max(0.0, seconds)
+    while time.monotonic() < end:
+        if leave_state["stop_requested"]:
+            return
+        await asyncio.sleep(min(0.5, end - time.monotonic()))
+
+
+async def _leave_one_group(tg: Any, dialog: Any) -> None:
+    """Leave one group; FloodWait pauses then retries the same group."""
+    name = _group_name(dialog)
+    entity = getattr(dialog, "entity", dialog)
+    retries = 0
+    while True:
+        try:
+            # delete_dialog leaves the group/supergroup and removes
+            # the dialog from the chat list.
+            await tg.delete_dialog(entity)
+            return
+        except FloodWaitError as exc:
+            retries += 1
+            if retries > LEAVE_FLOOD_MAX_RETRIES:
+                raise
+            seconds = float(getattr(exc, "seconds", 0) or 0) + 1
+            add_log(f"⏳ Telegram asked to wait {int(seconds)} seconds "
+                    f"before leaving “{name}” — pausing, then retrying.", "warning")
+            await _leave_sleep(seconds)
+            if leave_state["stop_requested"]:
+                raise ApiError(400, "Stopped by user.") from exc
+
+
+async def leave_all_groups_job() -> None:
+    """Leave every group of the active account, one at a time."""
+    stopped = False
+    try:
+        tg = await get_client()
+        groups = await _collect_group_dialogs(tg)
+        leave_state["total"] = len(groups)
+        if not groups:
+            leave_state["summary"] = "No groups to leave."
+            add_log("🚪 Leave all groups: no groups found on this account.")
+            return
+        add_log(f"🚪 Leaving all groups started — {len(groups)} groups. "
+                "Channels, bots and private chats will not be touched.")
+        for dialog in groups:
+            if leave_state["stop_requested"]:
+                stopped = True
+                break
+            name = _group_name(dialog)
+            leave_state["current"] = name
+            try:
+                await _leave_one_group(tg, dialog)
+                leave_state["left"] += 1
+                add_log(f"🚪 Left group: {name} "
+                        f"({leave_state['left'] + leave_state['failed']}/{leave_state['total']})")
+            except ApiError:
+                stopped = True  # Stop pressed during a flood-wait pause
+                break
+            except Exception as exc:
+                leave_state["failed"] += 1
+                add_log(f"⚠ Could not leave group “{name}”: {exc} "
+                        f"({leave_state['left'] + leave_state['failed']}/{leave_state['total']})",
+                        "warning")
+            leave_state["done"] = leave_state["left"] + leave_state["failed"]
+            if leave_state["stop_requested"]:
+                stopped = True
+                break
+            if leave_state["done"] < leave_state["total"]:
+                await _leave_sleep(LEAVE_GROUP_DELAY)
+        total = leave_state["total"]
+        summary = (f"Left {leave_state['left']} of {total} groups"
+                   + (f", {leave_state['failed']} failed" if leave_state["failed"] else "")
+                   + (" — stopped early, the rest were not touched." if stopped else "."))
+        leave_state["summary"] = summary
+        add_log(f"🚪 Leave all groups {'stopped' if stopped else 'finished'}: {summary}",
+                "warning" if stopped or leave_state["failed"] else "info")
+    except Exception as exc:
+        leave_state["error"] = str(exc)
+        leave_state["summary"] = f"Leaving groups stopped with a problem: {exc}"
+        add_log(f"🚪 Leave all groups problem: {exc}", "error")
+    finally:
+        leave_state["active"] = False
+        leave_state["current"] = ""
+        leave_state["done"] = leave_state["left"] + leave_state["failed"]
+        leave_state["finished_at"] = now_text()
+
+
+async def start_leave_all(payload: dict[str, Any]) -> dict[str, Any]:
+    global leave_task
+    _check_leave_allowed()
+    if not await refresh_telegram_state():
+        raise ApiError(status_code=400, detail="Not logged in to Telegram. Login first.")
+    _check_leave_allowed()
+    # No await between this check and marking active — no double start.
+    leave_state.update({
+        "active": True, "total": 0, "done": 0, "left": 0, "failed": 0,
+        "current": "", "stop_requested": False,
+        "started_at": now_text(), "finished_at": None,
+        "summary": "", "error": "",
+    })
+    leave_task = asyncio.create_task(leave_all_groups_job())
+    return {"ok": True, "message": "Leaving all groups started.",
+            "leave_groups": dict(leave_state)}
+
+
+def stop_leave_all() -> dict[str, Any]:
+    if not leave_state["active"]:
+        return {"ok": True, "message": "Not leaving groups right now.",
+                "leave_groups": dict(leave_state)}
+    leave_state["stop_requested"] = True
+    add_log("Stop pressed — leaving groups will halt after the current group.", "warning")
+    return {"ok": True, "message": "Stopping… it will halt after the current group.",
+            "leave_groups": dict(leave_state)}
 
 
 # --------------------------------------------------------------------------- #
@@ -1988,6 +2195,9 @@ async def start_run(payload: dict[str, Any]) -> dict[str, Any]:
     global run_task, stop_requested
     if run_state["running"]:
         raise ApiError(status_code=400, detail="A run is already active.")
+    if leave_state["active"]:
+        raise ApiError(status_code=400,
+                       detail="Leaving groups is in progress — wait for it to finish, then start.")
     bot = payload_str(payload, "bot").strip()
     has_header = False
     reply_wait = payload.get("reply_wait", 5)
@@ -2047,6 +2257,7 @@ def get_logs(since: int = 0) -> dict[str, Any]:
         "ok": True,
         "logs": [entry for entry in logs if entry["id"] > since],
         "run": run_state,
+        "leave_groups": dict(leave_state),
         "telegram_state": telegram_state,
         "results_count": len(results),
     }
@@ -2334,6 +2545,15 @@ class Handler(BaseHTTPRequestHandler):
             elif self.command == "POST" and path == "/api/dataset/delete":
                 self.read_body(limit=1024 * 1024)
                 self.send_json(200, delete_dataset())
+            elif self.command == "POST" and path == "/api/groups/scan":
+                self.read_body(limit=1024 * 1024)
+                self.send_json(200, run_on_telegram_loop(scan_groups(), timeout=300))
+            elif self.command == "POST" and path == "/api/groups/leave-all":
+                payload = self.read_json()
+                self.send_json(200, run_on_telegram_loop(start_leave_all(payload), timeout=120))
+            elif self.command == "POST" and path == "/api/groups/leave-all/stop":
+                self.read_body(limit=1024 * 1024)
+                self.send_json(200, stop_leave_all())
             elif path in {
                 "/", "/api/health", "/api/status", "/api/config", "/api/dataset",
                 "/api/logs", "/api/results/download", "/api/validate",
@@ -2345,6 +2565,8 @@ class Handler(BaseHTTPRequestHandler):
                 "/api/upload", "/api/run",
                 "/api/run/stop", "/api/results/clear", "/api/dataset/delete",
                 "/api/approved/download.xlsx", "/api/approved/clear",
+                "/api/groups/scan", "/api/groups/leave-all",
+                "/api/groups/leave-all/stop",
             }:
                 raise ApiError(405, "Method not allowed here.")
             else:
