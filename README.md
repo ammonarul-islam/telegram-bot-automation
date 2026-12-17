@@ -7,7 +7,7 @@
 - এক সারির কাজ শেষ হলে আবার ১ নম্বর বাটন থেকে পরের সারির জন্য একই ক্রম চলতেই থাকবে, সব সারি শেষ না হওয়া পর্যন্ত।
 - ওয়েবসাইটে **লাইভ** দেখা যাবে: চলতি সারি, চলতি ধাপ, সবশেষে কী পাঠানো হলো, বটের রিপ্লাই আর progress।
 - প্রথমবার একটা Telegram অ্যাকাউন্ট লগইন করলেই হবে, session backend-এ সেভ থাকবে — পরে আর লগইন লাগবে না। লগআউট করে অ্যাকাউন্ট বদলানোও যাবে।
-- বটের রিপ্লাই তারিখ-সময়সহ ধরা হবে, রেজাল্ট TXT/CSV ডাউনলোড করা যাবে — প্রতিটা এন্ট্রির পাশে তারিখ থাকবে।
+6. কাজ শেষে **Download Excel** চেপে approved username-গুলো download করো। তারপর পেজ refresh করলেই কাজের সব data (Excel file-সহ) মুছে যাবে — পরের কাজের জন্য Excel আবার upload করতে হবে। Login আর button-এর নাম থেকে যাবে।
 
 ## ফোল্ডার
 
@@ -50,7 +50,7 @@ cd ~/telegram-bot-automation && python3 backend/task.py
 
 **Multiple accounts:** profile card-এর উপরে ডানদিকে **⇄ Switch** button — ওখান থেকে ৩-৪টা (সর্বোচ্চ ১০টা) Telegram account login করে switch করা যাবে। প্রতিটা account-এর session backend-এর `data/` folder-এই থাকে, GitHub-এ যায় না। কাজ চলার সময় switch করা যাবে না — আগে Stop করতে হবে।
 
-**Delete all contacts:** login করা account-এর profile card-এ **🗑 Delete all contacts** button — click করলে আগে কয়টা contact আছে গুনে দেখিয়ে দুইবার confirm চাইবে, তারপর ওই account-এর সব contact delete করে দেবে (Telegram account নেই এমন synced phone contact-সহ)। Chat-এ হাত পড়বে না। Delete-এর পর আবার গুনে যাচাই করে summary-তে বলবে কয়টা বাকি রইল। এটা undo করা যায় না। চলার সময় **■ Stop deleting** দিয়ে মাঝপথে থামানো যাবে। Phone-এ Telegram-এর Sync Contacts চালু থাকলে contact আবার ফিরে আসতে পারে — আগে Settings → Privacy and Security → Data Settings থেকে Sync Contacts বন্ধ করে নাও।
+**কাজ শেষে refresh করলেই সব মুছে যাবে:** কাজ (run) শেষ হলে Excel file, approved username আর live log — সবকিছুই দেখা/download করা যাবে, কিছুই মুছবে না। তারপর পেজটা **refresh** করলেই কাজের সব data auto delete হয়ে যাবে। শুধু Telegram login (সব account) আর তোমার লেখা button-এর নাম/bot username/wait থেকে যাবে। কাজ চলার সময় বা Stop দিয়ে মাঝপথে থামিয়ে refresh করলে কিছুই মুছবে না — Resume ঠিক জায়গা থেকেই চলবে। Approved username server-এ save থাকে না, শুধু memory-তে থাকে download/refresh পর্যন্ত।
 
 প্রথমবার project-টা ফোনে না থাকলে একবার clone করে নাও:
 
@@ -106,11 +106,11 @@ sudo certbot --nginx -d your-domain.example
 4. **তিনটা বাটনের নাম লেখো:** ১ নম্বর, ২ নম্বর আর ৩ নম্বর বাটনের নাম হুবহু লেখো। তারপর Excel-এর A, B, C, D কলাম ওই ক্রমেই যাবে — আলাদা করে ধাপ সাজাতে হবে না। প্রতিটা মেসেজের পরে কত সেকেন্ড অপেক্ষা করবে তা set করা যাবে, যাতে বট রিপ্লাই দেওয়ার সময় পায়।
    - বাটনের নাম ব্রাউজারেই auto-save হয়, কাজ শুরু করলে backend-এও সেভ হয়ে যায়।
 5. **“কাজ শুরু করো”** চাপো। নিচের **লাইভ** অংশে দেখা যাবে চলতি সারি (যেমন ২/১০), চলতি ধাপ (যেমন ২ নম্বর বাটন বা B কলাম), সবশেষে কী পাঠানো হলো, বট কী রিপ্লাই দিল আর কতটা কাজ এগোলো। মাঝপথে থামাতে **Stop** চাপো।
-6. শেষে **রেজাল্ট TXT/CSV ডাউনলোড** করো — প্রতিটা এন্ট্রির পাশে তারিখ থাকবে।
+6. কাজ শেষে **Download Excel** চেপে approved username-গুলো download করো। তারপর পেজ refresh করলেই কাজের সব data (Excel file-সহ) মুছে যাবে — পরের কাজের জন্য Excel আবার upload করতে হবে। Login আর button-এর নাম থেকে যাবে।
 
 ## নিরাপত্তা
 
-- API hash, Telegram session, আপলোড করা ফাইল আর রেজাল্ট থাকে `data/` ফোল্ডারে। এটা `.gitignore`-এ আছে — **কখনো GitHub-এ তুলবে না**।
+- API hash, Telegram session আর আপলোড করা ফাইল থাকে `data/` ফোল্ডারে (কাজ শেষে refresh করলে ফাইল মুছে যায়)। এটা `.gitignore`-এ আছে — **কখনো GitHub-এ তুলবে না**।
 - কোনো API response-এ API hash পুরোটা ফেরত দেওয়া হয় না, শুধু set আছে কিনা জানা যায়।
 - এই ওয়েবসাইটে কোনো পাসওয়ার্ড নেই — যে এই ঠিকানায় ঢুকতে পারবে, সে লগইন করা Telegram অ্যাকাউন্টটা চালাতে পারবে। তাই ওয়েবসাইটটা নিজের ফোন/নিজের নেটওয়ার্কেই রাখো, অচেনা কাউকে access দিও না, আর public internet-এ খোলা রেখো না।
 - খুব দ্রুত অনেক মেসেজ পাঠালে Telegram সাময়িকভাবে অপেক্ষা করতে বলতে পারে (FloodWait) — ওয়েবসাইট তখন নিজে অপেক্ষা করে আবার চেষ্টা করবে। ধাপের অপেক্ষা বাড়িয়ে রাখলে ঝুঁকি কমে।

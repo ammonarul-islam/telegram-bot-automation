@@ -32,7 +32,6 @@ from typing import Any
 from urllib.parse import parse_qs, urlparse
 
 from telethon import TelegramClient, events
-from telethon.tl import functions, types
 from telethon.errors import (
     FloodWaitError,
     PhoneCodeExpiredError,
@@ -66,13 +65,34 @@ DATA_DIR.mkdir(parents=True, exist_ok=True)
 
 CONFIG_FILE = DATA_DIR / "config.json"
 DATASET_FILE = DATA_DIR / "dataset.json"
-RESULTS_FILE = DATA_DIR / "results.json"
-APPROVED_FILE = DATA_DIR / "approved.json"  # approved usernames (cleared on download/refresh)
+# Approved usernames and internal results are memory-only now (Muhammad,
+# 2026-12-17: unnecessary work data must not stay saved on the server).
+# These paths are only for deleting legacy files left by older versions.
+LEGACY_RESULTS_FILE = DATA_DIR / "results.json"
+LEGACY_APPROVED_FILE = DATA_DIR / "approved.json"
 RESUME_FILE = DATA_DIR / "resume.json"
+# Small flag: the last run finished all rows. Written on completion,
+# deleted by the refresh-cleanup (and on new upload / new run). It lets
+# a page refresh after work finishes delete the work data — even if the
+# backend restarted in between. Nothing is deleted before that refresh.
+WORK_FINISHED_FILE = DATA_DIR / "work_finished.json"
 SESSION_PATH = DATA_DIR / "telegram"  # legacy single-account session (migrated)
 ACCOUNTS_FILE = DATA_DIR / "accounts.json"
 SESSIONS_DIR = DATA_DIR / "sessions"
 MAX_ACCOUNTS = 10
+
+
+def _remove_legacy_work_files() -> None:
+    """Delete legacy approved/results files. Dataset/resume/sessions/
+    config/accounts are unfinished-work or login data — never touched."""
+    for legacy in (LEGACY_APPROVED_FILE, LEGACY_RESULTS_FILE):
+        try:
+            legacy.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
+_remove_legacy_work_files()
 
 
 
@@ -218,7 +238,7 @@ def is_skip_row_reply(text: str) -> bool:
 
 
 # Bot reply meaning success, e.g. "✅ Report approved, +$0.06\nlogin: Juai2so".
-# The login value is saved as an approved username during the run.
+# The login value is kept (memory only) as an approved username.
 def parse_approved_reply(text: str) -> dict[str, str] | None:
     """Return {username, amount} for a report-approved reply, else None.
     Case-insensitive; emoji ignored. Amount is captured when present."""
@@ -244,8 +264,8 @@ def parse_approved_reply(text: str) -> dict[str, str] | None:
 # --------------------------------------------------------------------------- #
 config: dict[str, Any] = read_json(CONFIG_FILE, {})
 dataset: dict[str, Any] = read_json(DATASET_FILE, {})
-results: list[dict[str, Any]] = read_json(RESULTS_FILE, [])
-approved: list[dict[str, Any]] = read_json(APPROVED_FILE, []) or []
+results: list[dict[str, Any]] = []  # memory only, never written to disk
+approved: list[dict[str, Any]] = []  # memory only, never written to disk
 
 telegram_state = "not_configured" if not config.get("api_id") else "disconnected"
 telegram_error = ""
@@ -293,40 +313,6 @@ run_state: dict[str, Any] = {
 run_task: asyncio.Task | None = None
 stop_requested = False
 run_context: dict[str, Any] = {"row": None, "step": None}
-
-# "Delete all contacts" job for the active account.
-# Deletes every contact of the account (chats are NOT touched —
-# Muhammad, 2026-12-17: contacts only). Full speed with NO
-# wait/delay anywhere: contact batches of DELETE_CONTACT_BATCH_SIZE,
-# up to DELETE_CONTACT_CONCURRENCY batches at once, zero sleeps in
-# the job. If Telegram returns FloodWait for a batch, it is set
-# aside — everything else keeps deleting at full speed — and
-# set-aside batches are retried once at the end of the pass
-# without sleeping. After each pass the contact list is re-fetched
-# to verify; anyone still there is deleted again, up to
-# DELETE_CONTACT_PASSES passes, and the summary reports how many
-# remain. Synced phone contacts without a Telegram account are
-# removed too (contacts.resetSaved). Stop halts new batches; an
-# in-flight chunk may finish.
-DELETE_CONTACT_CONCURRENCY = 10  # simultaneous contact batches
-DELETE_CONTACT_BATCH_SIZE = 100
-DELETE_CONTACT_PASSES = 3  # delete + verify passes
-TELEGRAM_SERVICE_ID = 777000
-contacts_state: dict[str, Any] = {
-    "active": False,
-    "total": 0,
-    "done": 0,
-    "deleted": 0,
-    "failed": 0,
-    "remaining": 0,
-    "current": "",
-    "stop_requested": False,
-    "started_at": None,
-    "finished_at": None,
-    "summary": "",
-    "error": "",
-}
-contacts_task: asyncio.Task | None = None
 
 # Resume position persisted to data/resume.json so even a backend
 # restart resumes where Stop paused. Shape:
@@ -406,6 +392,15 @@ if resume_state:
     sync_resume_status()
 
 
+# A finished run stays fully visible/downloadable until the page is
+# refreshed; the flag survives a backend restart so that refresh still
+# cleans up. Restore the finished time for the status API.
+if WORK_FINISHED_FILE.exists() and not resume_state:
+    _flag = read_json(WORK_FINISHED_FILE, {}) or {}
+    run_state["finished_at"] = _flag.get("finished_at") or "finished"
+    run_state["total_rows"] = len(dataset.get("rows", []))
+
+
 def add_log(message: str, level: str = "info") -> dict[str, Any]:
     global log_counter
     with state_lock:
@@ -447,7 +442,7 @@ def maybe_auto_update(force: bool = False, timeout: float = 15.0) -> str:
     global _auto_update_last_check, _auto_update_last_fail_log
     if not _auto_update_enabled():
         return ""
-    if run_state["running"] or contacts_state["active"]:
+    if run_state["running"]:
         return ""
     try:
         interval = float(os.environ.get("AUTO_UPDATE_INTERVAL", "30"))
@@ -501,7 +496,7 @@ def _restart_for_update() -> bool:
     """Replace this process with the freshly pulled backend code.
     Only called when no run is active. The new file must compile first;
     a hash guard stops any restart loop. Session/resume live on disk."""
-    if run_state["running"] or contacts_state["active"]:
+    if run_state["running"]:
         return False
     backend_file = Path(__file__).resolve()
     try:
@@ -526,7 +521,7 @@ def check_for_update_in_background() -> None:
     page). At most one background check every 30 seconds, never while
     a run is active, and the status reply is never delayed by git."""
     global _update_thread_running
-    if not _auto_update_enabled() or run_state["running"] or contacts_state["active"]:
+    if not _auto_update_enabled() or run_state["running"]:
         return
     try:
         interval = float(os.environ.get("AUTO_UPDATE_INTERVAL", "30"))
@@ -556,32 +551,17 @@ def save_config() -> None:
     write_json(CONFIG_FILE, config, private=True)
 
 
-def save_results() -> None:
-    write_json(RESULTS_FILE, results, private=True)
-
-
-
-def save_approved() -> None:
-    if approved:
-        write_json(APPROVED_FILE, approved, private=True)
-    else:
-        try:
-            APPROVED_FILE.unlink(missing_ok=True)
-        except OSError:
-            pass
-
-
 def clear_approved() -> int:
-    """Remove all saved approved usernames from the server."""
+    """Remove all approved usernames (memory only — nothing on disk)."""
     count = len(approved)
     approved.clear()
-    save_approved()
+    _remove_legacy_work_files()
     return count
 
 
 def record_approved(text: str, row: Any = None,
                     message_id: Any = None) -> dict[str, Any] | None:
-    """Save the username from a report-approved bot reply (once)."""
+    """Keep the username from a report-approved reply (once, memory only)."""
     parsed = parse_approved_reply(text)
     if not parsed:
         return None
@@ -590,7 +570,7 @@ def record_approved(text: str, row: Any = None,
     else:
         key = f"{parsed['username']}|{row}|{parsed['amount']}"
     if any(entry.get("_key") == key for entry in approved):
-        return None  # same approval already saved — do not double-save
+        return None  # same approval already kept — do not double-count
     entry = {
         "username": parsed["username"],
         "amount": parsed["amount"],
@@ -600,8 +580,7 @@ def record_approved(text: str, row: Any = None,
         "_key": key,
     }
     approved.append(entry)
-    save_approved()
-    add_log(f"✅ Approved saved: {parsed['username']}"
+    add_log(f"✅ Approved: {parsed['username']}"
             + (f" ({parsed['amount']})" if parsed["amount"] else ""))
     return entry
 
@@ -640,12 +619,12 @@ def download_approved_xlsx() -> tuple[bytes, str, str]:
 
 
 def clear_approved_endpoint() -> dict[str, Any]:
-    # Page refresh clears saved approvals — but never mid-run.
+    # Kept for compatibility; the page now uses /api/work/cleanup.
     if run_state["running"]:
         raise ApiError(400, "A run is active — approved usernames kept.")
     count = clear_approved()
     return {"ok": True, "cleared": count,
-            "message": "Approved usernames cleared from the server."}
+            "message": "Approved usernames cleared."}
 
 
 def public_config() -> dict[str, Any]:
@@ -1052,8 +1031,7 @@ def status() -> dict[str, Any]:
         "bot": config.get("bot", ""),
         "dataset": dataset_summary(),
         "run": run_state,
-        "delete_contacts": dict(contacts_state),
-        "results_count": len(results),
+        "work_finished": work_finished(),
         "approved_count": len(approved),
         "approved_last": approved[-1].get("username", "") if approved else "",
     }
@@ -1123,9 +1101,6 @@ def _check_account_change_allowed() -> None:
     if run_state["running"]:
         raise ApiError(status_code=400,
                        detail="A run is active — stop it first, then switch accounts.")
-    if contacts_state["active"]:
-        raise ApiError(status_code=400,
-                       detail="Deleting contacts is in progress — stop it first, then switch accounts.")
 
 
 def _delete_session_files(session_name: str) -> None:
@@ -1508,6 +1483,7 @@ def upload(name: str, raw: bytes, has_header: bool = False) -> dict[str, Any]:
         "rows": rows,
     }
     write_json(DATASET_FILE, dataset, private=True)
+    clear_work_finished_flag()  # new file = new work; refresh keeps it
     config["has_header"] = has_header
     save_config()
     # A new file resets any pause position — next Start is fresh.
@@ -1547,326 +1523,68 @@ def delete_dataset() -> dict[str, Any]:
 
 
 # --------------------------------------------------------------------------- #
-# Delete all contacts (active account) — contacts only, chats untouched
+# Work-data cleanup on refresh after work finishes (Muhammad, 2026-12-17)
 # --------------------------------------------------------------------------- #
-def _check_delete_contacts_allowed() -> None:
+# When a run finishes all rows, NOTHING is deleted yet — the Excel file,
+# approved usernames and log stay visible/downloadable. Only when he
+# refreshes the page after work has finished does everything work-related
+# get deleted: Excel dataset, approved list, internal results, resume
+# position and the live log/run state. Telegram logins (all accounts)
+# and his entered texts (button names, bot username, wait — config) stay.
+# Refresh during a run or while stopped/paused mid-work deletes nothing.
+def work_finished() -> bool:
+    return WORK_FINISHED_FILE.exists()
+
+
+def mark_work_finished() -> None:
+    write_json(WORK_FINISHED_FILE, {"finished_at": now_text()}, private=True)
+
+
+def clear_work_finished_flag() -> None:
+    try:
+        WORK_FINISHED_FILE.unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+def cleanup_work_data() -> dict[str, Any]:
+    """Refresh-after-finish cleanup. Backend-enforced: only a finished
+    run arms it; active/stopped work is never touched."""
+    global dataset
     if run_state["running"]:
         raise ApiError(status_code=400,
-                       detail="A run is active — stop it first, then delete contacts.")
-    if contacts_state["active"]:
+                       detail="A run is active — work data kept.")
+    if resume_state:
         raise ApiError(status_code=400,
-                       detail="Already deleting contacts — wait for it to finish.")
-    if pending_login is not None:
-        raise ApiError(status_code=400,
-                       detail="Finish adding the account (or cancel) first.")
-    if not active_account():
-        raise ApiError(status_code=400, detail="Login to Telegram first.")
-
-
-async def _fetch_contacts(tg: Any, me_id: Any) -> list[Any]:
-    """All contacts of the account (self / 777000 excluded)."""
-    result = await tg(functions.contacts.GetContactsRequest(hash=0))
-    if isinstance(result, types.contacts.ContactsNotModified):
-        return []
-    users = getattr(result, "users", None) or []
-    contacts: list[Any] = []
-    seen: set[Any] = set()
-    for user in users:
-        user_id = getattr(user, "id", None)
-        if user_id is None or user_id == me_id or user_id == TELEGRAM_SERVICE_ID:
-            continue
-        if getattr(user, "is_self", False) or user_id in seen:
-            continue
-        seen.add(user_id)
-        contacts.append(user)
-    return contacts
-
-
-async def scan_delete_contacts() -> dict[str, Any]:
-    """Count contacts of the active account (confirm dialog)."""
-    _check_delete_contacts_allowed()
-    if not await refresh_telegram_state():
-        raise ApiError(status_code=400, detail="Not logged in to Telegram. Login first.")
-    _check_delete_contacts_allowed()
-    tg = await get_client()
+                       detail="Work is paused — work data kept so Resume still works.")
+    if not work_finished():
+        return {"ok": True, "cleaned": False,
+                "message": "Nothing to clean — work has not finished."}
+    dataset = {}
     try:
-        me = await tg.get_me()
-        contacts = await _fetch_contacts(tg, getattr(me, "id", None))
-    except ApiError:
-        raise
-    except Exception as exc:
-        raise ApiError(status_code=400,
-                       detail=f"Could not read contacts: {exc}") from exc
-    account_label = account_name or (
-        ("@" + account_username) if account_username else "") or "this account"
-    return {"ok": True,
-            "counts": {"contacts": len(contacts), "total": len(contacts)},
-            "account": account_label,
-            "message": f"{len(contacts)} contacts found."}
-
-
-async def _contact_input_user(tg: Any, user: Any) -> Any | None:
-    """InputUser for DeleteContactsRequest, or None if unresolvable.
-
-    Users from GetContacts normally carry an access_hash. When it is
-    missing/zero (a min user), resolve through the client's entity
-    cache instead of sending access_hash=0, which Telegram can
-    silently ignore — the contact then stays undeleted.
-    """
-    access_hash = getattr(user, "access_hash", None)
-    if access_hash:
-        return types.InputUser(user_id=user.id, access_hash=access_hash)
-    for target in (getattr(user, "id", None), user):
-        if target is None:
-            continue
-        try:
-            peer = await tg.get_input_entity(target)
-        except Exception:
-            continue
-        peer_hash = getattr(peer, "access_hash", None)
-        if peer_hash:
-            return types.InputUser(
-                user_id=getattr(peer, "user_id", user.id),
-                access_hash=peer_hash)
-    return None
-
-
-async def delete_contacts_job() -> None:
-    """Delete every contact of the active account, then verify.
-
-    Full speed, no waiting anywhere (2026-12-17): zero sleeps in
-    this job; batches of DELETE_CONTACT_BATCH_SIZE run
-    DELETE_CONTACT_CONCURRENCY at a time. A FloodWait never pauses
-    the job — the batch is set aside, everything else keeps
-    deleting, and set-aside batches are retried once at the end of
-    the pass (still no sleep). After each pass contacts are
-    re-fetched; anyone still present is deleted again, up to
-    DELETE_CONTACT_PASSES passes, so the summary can honestly say
-    how many remain. Finally contacts.resetSaved removes synced
-    phone contacts that have no Telegram account. Stop is checked
-    before each chunk and before each batch starts; an in-flight
-    chunk may finish.
-    """
-    stopped = False
-    try:
-        tg = await get_client()
-        me = await tg.get_me()
-        me_id = getattr(me, "id", None)
-        contacts = await _fetch_contacts(tg, me_id)
-        total = len(contacts)
-        contacts_state["total"] = total
-        contacts_state["remaining"] = total
-        if not total:
-            contacts_state["summary"] = "No contacts to delete."
-            add_log("🗑 Delete contacts: no contacts found on this account.")
-            return
-        add_log(
-            f"🗑 Deleting all contacts started — {total} contacts. "
-            "Chats are not touched.", "warning")
-        processed: set[Any] = set()  # original ids attempted at least once
-
-        async def _one_batch(batch: list[Any], deferred: list[list[Any]],
-                             final_retry: bool = False) -> str:
-            if contacts_state["stop_requested"]:
-                return "stopped"
-            contacts_state["current"] = f"{len(batch)} contacts"
-            input_users: list[Any] = []
-            unresolved = 0
-            for user in batch:
-                processed.add(getattr(user, "id", None))
-                input_user = await _contact_input_user(tg, user)
-                if input_user is None:
-                    unresolved += 1
-                else:
-                    input_users.append(input_user)
-            if unresolved:
-                contacts_state["failed"] += unresolved
-                add_log(f"⚠ {unresolved} contacts could not be resolved "
-                        "(no access hash) — they may stay. See the "
-                        "remaining count at the end.", "warning")
-            if not input_users:
-                contacts_state["done"] = min(total, len(processed))
-                return "failed"
-            try:
-                await tg(functions.contacts.DeleteContactsRequest(
-                    id=input_users))
-            except FloodWaitError as exc:
-                if not final_retry:
-                    deferred.append(batch)
-                    add_log(f"⏳ Telegram flood limit on {len(batch)} "
-                            f"contacts (wait {getattr(exc, 'seconds', '?')}s) "
-                            "— set aside, will retry at the end of this "
-                            "pass. Continuing at full speed.", "warning")
-                    return "deferred"
-                contacts_state["failed"] += len(input_users)
-                add_log(f"⚠ Could not delete {len(input_users)} contacts: "
-                        f"FloodWaitError: {exc}", "warning")
-                contacts_state["done"] = min(total, len(processed))
-                return "failed"
-            except Exception as exc:
-                contacts_state["failed"] += len(input_users)
-                add_log(f"⚠ Could not delete {len(input_users)} contacts: "
-                        f"{type(exc).__name__}: {exc}", "warning")
-                contacts_state["done"] = min(total, len(processed))
-                return "failed"
-            contacts_state["deleted"] = min(
-                total, contacts_state["deleted"] + len(input_users))
-            contacts_state["done"] = min(total, len(processed))
-            add_log(f"🗑 Deleted {len(input_users)} contacts "
-                    f"({contacts_state['deleted']}/{total} contacts)")
-            return "deleted"
-
-        async def _run_batches(items: list[list[Any]],
-                               deferred: list[list[Any]],
-                               final_retry: bool = False) -> bool:
-            """Run batches in concurrent chunks, no delay between.
-
-            Returns True when Stop cut the work short.
-            """
-            size = DELETE_CONTACT_CONCURRENCY
-            for start in range(0, len(items), size):
-                if contacts_state["stop_requested"]:
-                    return True
-                chunk = items[start:start + size]
-                results = await asyncio.gather(*(
-                    _one_batch(batch, deferred, final_retry=final_retry)
-                    for batch in chunk))
-                if "stopped" in results:
-                    return True
-            return contacts_state["stop_requested"]
-
-        current = contacts
-        remaining_contacts: list[Any] = contacts
-        verified = False
-        for pass_no in range(1, DELETE_CONTACT_PASSES + 1):
-            if contacts_state["stop_requested"]:
-                stopped = True
-                break
-            if pass_no > 1:
-                add_log(f"🗑 Verify pass {pass_no}: "
-                        f"{len(current)} contacts still remaining — "
-                        "deleting them again.", "warning")
-                contacts_state["failed"] = 0
-            batches = [current[i:i + DELETE_CONTACT_BATCH_SIZE]
-                       for i in range(0, len(current),
-                                      DELETE_CONTACT_BATCH_SIZE)]
-            deferred: list[list[Any]] = []
-            stopped = await _run_batches(batches, deferred)
-            if not stopped and deferred:
-                add_log("🗑 Retrying "
-                        f"{sum(len(b) for b in deferred)} contacts that "
-                        "hit Telegram's flood limit…", "warning")
-                retry = list(deferred)
-                deferred.clear()
-                stopped = await _run_batches(retry, deferred,
-                                             final_retry=True)
-            if stopped:
-                break
-            # Verify: re-fetch and see who is actually still there.
-            try:
-                remaining_contacts = await _fetch_contacts(tg, me_id)
-                verified = True
-            except Exception as exc:
-                add_log("⚠ Could not verify the contact list: "
-                        f"{type(exc).__name__}: {exc}", "warning")
-                break
-            contacts_state["remaining"] = len(remaining_contacts)
-            contacts_state["deleted"] = max(
-                0, min(total, total - len(remaining_contacts)))
-            contacts_state["done"] = total
-            if not remaining_contacts:
-                break
-            current = remaining_contacts
-
-        if stopped:
-            # One read-only verify so the summary stays honest.
-            try:
-                remaining_contacts = await _fetch_contacts(tg, me_id)
-                verified = True
-                contacts_state["remaining"] = len(remaining_contacts)
-                contacts_state["deleted"] = max(
-                    0, min(total, total - len(remaining_contacts)))
-            except Exception as exc:
-                add_log("⚠ Could not verify the contact list: "
-                        f"{type(exc).__name__}: {exc}", "warning")
-        else:
-            # Synced phone contacts without a Telegram account are
-            # not in GetContacts and DeleteContacts cannot reach
-            # them; contacts.resetSaved removes exactly those.
-            try:
-                await tg(functions.contacts.ResetSavedRequest())
-                add_log("🗑 Removed synced contacts without a "
-                        "Telegram account.")
-            except Exception as exc:
-                add_log("⚠ Could not remove synced contacts without a "
-                        f"Telegram account: {type(exc).__name__}: {exc}",
-                        "warning")
-            if verified:
-                try:
-                    remaining_contacts = await _fetch_contacts(tg, me_id)
-                    contacts_state["remaining"] = len(remaining_contacts)
-                    contacts_state["deleted"] = max(
-                        0, min(total, total - len(remaining_contacts)))
-                except Exception as exc:
-                    add_log("⚠ Could not verify the contact list: "
-                            f"{type(exc).__name__}: {exc}", "warning")
-
-        remaining = contacts_state["remaining"]
-        if stopped:
-            summary = (f"Deleted {contacts_state['deleted']} contacts, "
-                       f"{remaining} still remaining — stopped early, "
-                       "the rest were not touched.")
-        elif remaining:
-            contacts_state["failed"] = remaining
-            summary = (f"Deleted {contacts_state['deleted']} contacts, "
-                       f"{remaining} still remaining (see log).")
-        else:
-            contacts_state["failed"] = 0
-            summary = (f"Deleted {contacts_state['deleted']} contacts. "
-                       "0 remaining.")
-        contacts_state["summary"] = summary
-        add_log(f"🗑 Delete contacts {'stopped' if stopped else 'finished'}: "
-                f"{summary}",
-                "warning" if stopped or remaining else "info")
-    except Exception as exc:
-        contacts_state["error"] = str(exc)
-        contacts_state["summary"] = (
-            f"Deleting contacts stopped with a problem: {exc}")
-        add_log(f"🗑 Delete contacts problem: "
-                f"{type(exc).__name__}: {exc}", "error")
-    finally:
-        contacts_state["active"] = False
-        contacts_state["current"] = ""
-        contacts_state["finished_at"] = now_text()
-
-
-async def start_delete_contacts(payload: dict[str, Any]) -> dict[str, Any]:
-    global contacts_task
-    _check_delete_contacts_allowed()
-    if not await refresh_telegram_state():
-        raise ApiError(status_code=400, detail="Not logged in to Telegram. Login first.")
-    _check_delete_contacts_allowed()
-    # No await between this check and marking active — no double start.
-    contacts_state.update({
-        "active": True, "total": 0, "done": 0,
-        "deleted": 0, "failed": 0, "remaining": 0,
-        "current": "", "stop_requested": False,
-        "started_at": now_text(), "finished_at": None,
-        "summary": "", "error": "",
+        DATASET_FILE.unlink(missing_ok=True)
+    except OSError:
+        pass
+    clear_resume()
+    approved.clear()
+    results.clear()
+    _remove_legacy_work_files()
+    clear_work_finished_flag()
+    logs.clear()
+    run_state.update({
+        "running": False, "started_at": None, "finished_at": None,
+        "current_row": None, "total_rows": 0, "current_step": None,
+        "current_step_label": "", "total_messages": 0, "sent": 0,
+        "last_sent": "", "last_reply": "", "last_reply_time": "",
+        "paused": False, "wait_remaining": 0, "wait_total": 0,
+        "wait_message": "", "error": "", "user_paused": False,
+        "stop_requested": False,
     })
-    contacts_task = asyncio.create_task(delete_contacts_job())
-    return {"ok": True, "message": "Deleting all contacts started.",
-            "delete_contacts": dict(contacts_state)}
-
-
-def stop_delete_contacts() -> dict[str, Any]:
-    if not contacts_state["active"]:
-        return {"ok": True, "message": "Not deleting right now.",
-                "delete_contacts": dict(contacts_state)}
-    contacts_state["stop_requested"] = True
-    add_log("Stop pressed — deleting contacts will halt after the current batch.", "warning")
-    return {"ok": True, "message": "Stopping… it will halt after the current batch.",
-            "delete_contacts": dict(contacts_state)}
+    sync_resume_status()
+    add_log("Work data deleted after refresh. Login and button texts kept.")
+    return {"ok": True, "cleaned": True,
+            "message": "Work data deleted. Login and button texts kept.",
+            "dataset": dataset_summary()}
 
 
 # --------------------------------------------------------------------------- #
@@ -1966,7 +1684,6 @@ async def run_workflow(bot: str, steps: list[dict[str, Any]], has_header: bool,
                 "reply": text,
             }
             results.append(entry)
-            save_results()
             run_state["last_reply"] = text
             run_state["last_reply_time"] = entry["time"]
             add_log(f"Bot reply: {text[:300]}")
@@ -2121,7 +1838,6 @@ async def run_workflow(bot: str, steps: list[dict[str, Any]], has_header: bool,
                             "reply": "",
                         }
                     )
-                    save_results()
                     add_log(f"Row {row_index}, step {step_index} sent: {message[:300]}")
                 else:
                     add_log(f"Row {row_index}, {step_label} resent: {message[:300]}")
@@ -2317,7 +2033,12 @@ async def run_workflow(bot: str, steps: list[dict[str, Any]], has_header: bool,
                 "warning",
             )
         elif completed:
-            add_log("All rows finished.")
+            # Nothing is deleted yet — everything stays visible and
+            # downloadable until he refreshes the page (then the
+            # refresh-cleanup deletes the work data).
+            mark_work_finished()
+            add_log("All rows finished. Refresh the page to delete the "
+                    "work data — login and button texts will stay.")
     except Exception as exc:
         run_state["error"] = str(exc)
         add_log(f"Run problem: {exc}", "error")
@@ -2351,9 +2072,6 @@ async def start_run(payload: dict[str, Any]) -> dict[str, Any]:
     global run_task, stop_requested
     if run_state["running"]:
         raise ApiError(status_code=400, detail="A run is already active.")
-    if contacts_state["active"]:
-        raise ApiError(status_code=400,
-                       detail="Deleting contacts is in progress — wait for it to finish, then start.")
     bot = payload_str(payload, "bot").strip()
     has_header = False
     reply_wait = payload.get("reply_wait", 5)
@@ -2387,6 +2105,7 @@ async def start_run(payload: dict[str, Any]) -> dict[str, Any]:
             clear_resume()
             add_log("Saved pause position no longer matches the file — starting from the beginning.", "warning")
     stop_requested = False
+    clear_work_finished_flag()  # new work started — refresh must keep it
     run_task = asyncio.create_task(
         run_workflow(bot, steps, has_header, max(0.0, min(float(reply_wait), 300)), resume=resume)
     )
@@ -2413,60 +2132,8 @@ def get_logs(since: int = 0) -> dict[str, Any]:
         "ok": True,
         "logs": [entry for entry in logs if entry["id"] > since],
         "run": run_state,
-        "delete_contacts": dict(contacts_state),
         "telegram_state": telegram_state,
-        "results_count": len(results),
     }
-
-
-def clear_results() -> dict[str, Any]:
-    if run_state["running"]:
-        raise ApiError(status_code=400, detail="A run is active — stop it first.")
-    results.clear()
-    save_results()
-    # Clearing results also resets the pause position — next Start is fresh.
-    clear_resume()
-    run_state.update({"sent": 0, "finished_at": None, "error": "",
-                      "last_sent": "", "last_reply": "", "last_reply_time": ""})
-    return {"ok": True, "message": "Previous results cleared. Next Start begins from the beginning."}
-
-
-def download_results(format: str = "txt") -> tuple[bytes, str, str]:
-    stamp = datetime.now().astimezone().strftime("%Y%m%d-%H%M%S")
-    if format == "csv":
-        buffer = io.StringIO()
-        writer = csv.writer(buffer)
-        writer.writerow(["date", "time", "row", "step", "type", "sent", "reply"])
-        for entry in results:
-            writer.writerow(
-                [
-                    entry.get("date", ""),
-                    entry.get("time", ""),
-                    entry.get("row", ""),
-                    entry.get("step", ""),
-                    entry.get("type", ""),
-                    entry.get("sent", ""),
-                    entry.get("reply", ""),
-                ]
-            )
-        return (
-            buffer.getvalue().encode("utf-8"),
-            "text/csv; charset=utf-8",
-            f"telegram-results-{stamp}.csv",
-        )
-    lines = []
-    for entry in results:
-        date = entry.get("date", "")
-        if entry.get("type") == "reply":
-            lines.append(f"{entry.get('reply', '')} | {date}")
-        else:
-            lines.append(f"{entry.get('sent', '')} | {date}")
-    return (
-        ("\n".join(lines) + ("\n" if lines else "")).encode("utf-8"),
-        "text/plain; charset=utf-8",
-        f"telegram-results-{stamp}.txt",
-    )
-
 
 
 # --------------------------------------------------------------------------- #
@@ -2647,12 +2314,6 @@ class Handler(BaseHTTPRequestHandler):
                 since_raw = query.get("since", ["0"])[0]
                 since = int(since_raw) if str(since_raw).lstrip("-").isdigit() else 0
                 self.send_json(200, get_logs(since))
-            elif self.command == "GET" and path == "/api/results/download":
-                body, content_type, filename = download_results(query.get("format", ["txt"])[0])
-                self.send_bytes(
-                    200, body, content_type,
-                    {"Content-Disposition": f'attachment; filename="{filename}"'},
-                )
             elif self.command == "POST" and path == "/api/config":
                 self.send_json(200, save_config_endpoint(self.read_json()))
             elif self.command == "POST" and path == "/api/validate":
@@ -2685,9 +2346,6 @@ class Handler(BaseHTTPRequestHandler):
             elif self.command == "POST" and path == "/api/run/stop":
                 self.read_body(limit=1024 * 1024)
                 self.send_json(200, stop_run())
-            elif self.command == "POST" and path == "/api/results/clear":
-                self.read_body(limit=1024 * 1024)
-                self.send_json(200, clear_results())
             elif self.command == "GET" and path == "/api/approved/download.xlsx":
                 body, content_type, filename = build_approved_xlsx()
                 self.send_bytes(
@@ -2701,28 +2359,21 @@ class Handler(BaseHTTPRequestHandler):
             elif self.command == "POST" and path == "/api/dataset/delete":
                 self.read_body(limit=1024 * 1024)
                 self.send_json(200, delete_dataset())
-            elif self.command == "POST" and path == "/api/contacts/scan":
+            elif self.command == "POST" and path == "/api/work/cleanup":
                 self.read_body(limit=1024 * 1024)
-                self.send_json(200, run_on_telegram_loop(scan_delete_contacts(), timeout=300))
-            elif self.command == "POST" and path == "/api/contacts/delete-all":
-                payload = self.read_json()
-                self.send_json(200, run_on_telegram_loop(start_delete_contacts(payload), timeout=120))
-            elif self.command == "POST" and path == "/api/contacts/delete-all/stop":
-                self.read_body(limit=1024 * 1024)
-                self.send_json(200, stop_delete_contacts())
+                self.send_json(200, cleanup_work_data())
             elif path in {
                 "/", "/api/health", "/api/status", "/api/config", "/api/dataset",
-                "/api/logs", "/api/results/download", "/api/validate",
+                "/api/logs", "/api/validate",
                 "/api/telegram/send-code", "/api/telegram/verify",
                 "/api/telegram/logout", "/api/telegram/avatar",
                 "/api/accounts/add/start", "/api/accounts/add/verify",
                 "/api/accounts/add/cancel", "/api/accounts/switch",
                 "/api/accounts/logout",
                 "/api/upload", "/api/run",
-                "/api/run/stop", "/api/results/clear", "/api/dataset/delete",
+                "/api/run/stop", "/api/dataset/delete",
                 "/api/approved/download.xlsx", "/api/approved/clear",
-                "/api/contacts/scan", "/api/contacts/delete-all",
-                "/api/contacts/delete-all/stop",
+                "/api/work/cleanup",
             }:
                 raise ApiError(405, "Method not allowed here.")
             else:
