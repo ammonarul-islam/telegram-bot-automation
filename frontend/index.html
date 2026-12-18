@@ -37,8 +37,8 @@
   .warn{color:#fbbf24}
   pre{background:#020617;border:1px solid #334155;border-radius:12px;padding:14px;white-space:pre-wrap;word-break:break-word;overflow-wrap:anywhere;line-height:1.7;min-height:70px;max-height:420px;overflow:auto;max-width:100%}
   #preview{max-width:100%;overflow-x:auto;-webkit-overflow-scrolling:touch}
-  table{border-collapse:collapse;width:100%;max-width:100%;table-layout:fixed;font-size:13px;margin-top:10px}
-  th,td{border:1px solid #475569;padding:7px 9px;text-align:left;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;word-break:break-all}
+  table{border-collapse:collapse;width:max-content;min-width:100%;font-size:13px;margin-top:10px}
+  th,td{border:1px solid #475569;padding:7px 9px;text-align:left;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:180px}
   th{background:#0f172a}
   .status{font-size:15px;line-height:1.7}
   .flow{display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin:10px 0}
@@ -51,6 +51,10 @@
   .live-box .k{font-size:13px;color:#94a3b8;margin-bottom:4px}
   .live-box .v{font-size:18px;font-weight:700;line-height:1.5;word-break:break-word}
   .live-box .v.small{font-size:15px;font-weight:400}
+  .account-live{display:flex;flex-direction:column;gap:8px;margin:10px 0}
+  .account-row{background:#0f172a;border:1px solid #334155;border-radius:12px;padding:10px 12px;font-size:14px;line-height:1.55}
+  .account-row .who{font-weight:700}
+  .account-row .wait{color:#fbbf24;font-weight:700}
   .bar{height:16px;background:#0f172a;border:1px solid #475569;border-radius:999px;overflow:hidden;margin:12px 0 6px}
   .bar>div{height:100%;width:0%;background:#16a34a;transition:width .5s}
   .dot{display:inline-block;width:11px;height:11px;border-radius:50%;background:#64748b;margin-right:8px;vertical-align:middle}
@@ -160,7 +164,7 @@
     <label for="file">Excel (.xlsx) / CSV file</label>
     <input type="file" id="file" accept=".xlsx,.csv">
     <div style="height:10px"></div>
-    <p class="hint" id="fileInfo">Upload a file to see columns A, B, C, D.</p>
+    <p class="hint" id="fileInfo">Upload a file to see all its columns.</p>
     <div id="preview"></div>
     <button class="delete-file" id="deleteFile" style="display:none">🗑 Delete file</button>
   </div>
@@ -182,10 +186,8 @@
       <span class="chip">Button 1</span><span class="arrow">→</span>
       <span class="chip">Button 2</span><span class="arrow">→</span>
       <span class="chip">Button 3</span><span class="arrow">→</span>
-      <span class="chip excel">Column A</span><span class="arrow">→</span>
-      <span class="chip excel">Column B</span><span class="arrow">→</span>
-      <span class="chip excel">Column C</span><span class="arrow">→</span>
-      <span class="chip excel">Column D</span><span class="arrow">↺ Next row</span>
+      <span class="chip excel">Column A only</span><span class="arrow">→</span>
+      <span class="chip">❌ Cancel (if successful)</span><span class="arrow">↺ Next row</span>
     </div>
     <div style="height:6px"></div>
     <label for="wait">Wait after each message (seconds)</label>
@@ -198,16 +200,19 @@
     <div class="run-grid">
       <button class="green span3" id="runBtn">▶ Start</button>
       <button class="danger span3" id="stopBtn" disabled>■ Stop</button>
+      <button class="download span6" id="downloadSuccessful" disabled>⬇ Download successful rows Excel — 0</button>
       <button class="download span6" id="downloadApproved" disabled>⬇ Download Excel — 0 approved</button>
     </div>
     <p class="hint warn" id="runWarn"></p>
-    <p class="hint" id="runHint">Stop pauses here — Start resumes from the same spot. After work finishes, refresh the page to delete the work data — login and button texts stay.</p>
+    <p class="hint" id="runHint">First 3 logged-in accounts work in rotation — when the bot tells one to wait, the others keep working. Stop pauses every account — Start resumes each from its exact spot. After work finishes, refresh the page to delete the work data — login and button texts stay.</p>
   </div>
 
   <div class="card live">
     <h2><span class="dot" id="liveDot"></span>Live</h2>
     <p class="status" id="liveStatus">Not started yet.</p>
     <div class="paused-banner" id="pausedBanner"></div>
+    <p class="hint warn" id="rotationNote" style="display:none"></p>
+    <div class="account-live" id="accountLive"></div>
     <div class="live-grid">
       <div class="live-box"><div class="k">Current row</div><div class="v" id="liveRow">—</div></div>
       <div class="live-box"><div class="k">Current step</div><div class="v" id="liveStep">—</div></div>
@@ -237,7 +242,7 @@
 const $ = id => document.getElementById(id);
 const STORAGE_KEY = "telegram-bot-fixed-v3";
 const OLD_STORAGE_KEY = "telegram-bot-workflow-v2";
-const STEP_LABELS = ["Button 1","Button 2","Button 3","Column A","Column B","Column C","Column D"];
+const STEP_LABELS = ["Button 1","Button 2","Button 3","Column A"];
 let dataset = null;
 let accounts = [];
 let activeAccountId = null;
@@ -256,7 +261,7 @@ const API_BASE = IS_PAGES ? "http://127.0.0.1:8000" : "";
 const BACKEND_HINT = "Start the backend in Termux: cd ~/telegram-bot-automation && python3 backend/task.py — then refresh this page.";
 
 function esc(s){return String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));}
-function colLetter(i){ return "ABCD"[i] || String(i+1); }
+function colLetter(i){ let n=i+1,out=""; while(n>0){ const r=(n-1)%26; out=String.fromCharCode(65+r)+out; n=Math.floor((n-1)/26); } return out; }
 function pushLog(text){
   logLines.push(text);
   $("log").textContent = logLines.slice(-300).join("\n");
@@ -281,17 +286,14 @@ async function api(path, options = {}){
   return data;
 }
 
-/* ---------- fixed 7 steps ---------- */
+/* ---------- fixed 4 steps: 3 buttons, then column A only ---------- */
 function buildSteps(){
   const wait = Math.max(0, Number($("wait").value) || 0);
   return [
     { type:"button", text:$("btn1").value.trim(), wait },
     { type:"button", text:$("btn2").value.trim(), wait },
     { type:"button", text:$("btn3").value.trim(), wait },
-    { type:"excel", column:0, template:"{value}", wait },
-    { type:"excel", column:1, template:"{value}", wait },
-    { type:"excel", column:2, template:"{value}", wait },
-    { type:"excel", column:3, template:"{value}", wait }
+    { type:"excel", column:0, template:"{value}", wait }
   ];
 }
 function applySteps(steps){
@@ -339,7 +341,7 @@ function loadSettings(){
 /* ---------- dataset preview ---------- */
 function showDataset(){
   if(!dataset || !dataset.filename){
-    $("fileInfo").textContent = "Upload a file to see columns A, B, C, D.";
+    $("fileInfo").textContent = "Upload a file to see all its columns.";
     $("preview").innerHTML = "";
     $("file").value = "";
     $("deleteFile").style.display = "none";
@@ -348,7 +350,7 @@ function showDataset(){
   $("deleteFile").style.display = "";
   $("deleteFile").disabled = runActive;
   $("fileInfo").textContent = `File: ${dataset.filename} — ${dataset.total_rows} data rows, uploaded: ${dataset.uploaded_at || ""}`;
-  const width = Math.min(dataset.width || 0, 4);
+  const width = dataset.width || 0;
   const th = Array.from({length:width},(_,i)=>{
     const name = dataset.columns && dataset.columns[i] ? dataset.columns[i].name : "";
     return `<th>${colLetter(i)} column${name ? " — " + esc(name) : ""}</th>`;
@@ -597,16 +599,16 @@ $("stopBtn").addEventListener("click", async () => {
   try{ pushLog((await api("/api/run/stop", { method:"POST", json:{} })).message); }
   catch(err){ pushLog(err.message); }
 });
-async function downloadApproved(){
+async function downloadExcel(path, fallbackName, emptyMsg, doneMsg){
   try{
-    const res = await fetch(API_BASE + "/api/approved/download.xlsx");
+    const res = await fetch(API_BASE + path);
     if(!res.ok){
-      let msg = "No approved usernames yet.";
+      let msg = emptyMsg;
       try{ const data = await res.json(); if(data.detail) msg = data.detail; }catch(e){}
       throw new Error(msg);
     }
     const blob = await res.blob();
-    let filename = "approved.xlsx";
+    let filename = fallbackName;
     const disposition = res.headers.get("Content-Disposition") || "";
     const match = disposition.match(/filename="?([^";]+)"?/);
     if(match) filename = match[1];
@@ -615,11 +617,16 @@ async function downloadApproved(){
     a.download = filename;
     a.click();
     URL.revokeObjectURL(a.href);
-    pushLog("Approved usernames downloaded — list cleared.");
+    pushLog(doneMsg);
     refreshStatus();
   }catch(err){ $("runWarn").textContent = "⚠ " + err.message; pushLog(err.message); }
 }
-$("downloadApproved").addEventListener("click", downloadApproved);
+$("downloadApproved").addEventListener("click", () =>
+  downloadExcel("/api/approved/download.xlsx", "approved.xlsx",
+    "No approved usernames yet.", "Approved usernames downloaded — list cleared."));
+$("downloadSuccessful").addEventListener("click", () =>
+  downloadExcel("/api/successful/download.xlsx", "successful-rows.xlsx",
+    "No successful rows yet.", "Successful rows downloaded — list cleared."));
 
 /* ---------- live status polling ---------- */
 function renderLive(s){
@@ -646,7 +653,7 @@ function renderLive(s){
   $("stopBtn").disabled = !running || !!run.stop_requested;
   $("stopBtn").textContent = running && run.stop_requested ? "■ Pausing…" : "■ Stop";
   const totalRows = run.total_rows || (dataset ? dataset.total_rows : 0) || 0;
-  const totalMessages = run.total_messages || (totalRows ? totalRows * 7 : 0);
+  const totalMessages = run.total_messages || (totalRows ? totalRows * 4 : 0);
   const sent = run.sent || 0;
   if(paused){
     $("liveStatus").textContent = `⏳ Waiting — ${run.wait_remaining ?? 0} more seconds…`;
@@ -673,15 +680,33 @@ function renderLive(s){
   $("liveReply").textContent = run.last_reply
     ? run.last_reply + (run.last_reply_time ? `  (${run.last_reply_time})` : "")
     : "—";
+  const note = run.rotation_note || "";
+  $("rotationNote").style.display = note ? "" : "none";
+  $("rotationNote").textContent = note;
+  const runAccounts = Array.isArray(run.accounts) ? run.accounts : [];
+  $("accountLive").innerHTML = runAccounts.map(a => {
+    const who = a.name || (a.username ? "@" + a.username : "") || a.phone_masked || "Account";
+    const where = a.row ? `Row ${a.row}${a.step_label ? " · " + a.step_label : ""}` : "—";
+    const state = a.state === "waiting"
+      ? `<span class="wait">⏳ Waiting ${a.wait_remaining ?? 0}s</span>`
+      : a.state === "working" ? "▶ Working"
+      : a.state === "paused" ? "⏸ Paused"
+      : a.state === "done" ? "✓ Done" : esc(a.state || "");
+    return `<div class="account-row"><span class="who">${esc(who)}</span> — ${esc(where)} · ${state}</div>`;
+  }).join("");
   const pct = totalMessages ? Math.min(100, Math.round(sent * 100 / totalMessages)) : 0;
   $("liveBar").style.width = pct + "%";
   const approvedCount = s.approved_count || 0;
   $("downloadApproved").disabled = !approvedCount;
   $("downloadApproved").textContent =
     `⬇ Download Excel — ${approvedCount} approved`;
+  const successfulCount = s.successful_count || 0;
+  $("downloadSuccessful").disabled = !successfulCount;
+  $("downloadSuccessful").textContent =
+    `⬇ Download successful rows Excel — ${successfulCount}`;
   $("liveProgress").textContent = totalMessages
-    ? `Sent ${sent} / ${totalMessages} messages (${pct}%). Approved: ${approvedCount}.`
-    : `Sent ${sent} messages. Approved: ${approvedCount}.`;
+    ? `Sent ${sent} / ${totalMessages} messages (${pct}%). Successful rows: ${successfulCount}. Approved: ${approvedCount}.`
+    : `Sent ${sent} messages. Successful rows: ${successfulCount}. Approved: ${approvedCount}.`;
 }
 async function refreshStatus(){
   try{

@@ -151,6 +151,12 @@ class ApiError(Exception):
 WAIT_DEFAULT_SECONDS = 10.0
 WAIT_MAX_SECONDS = 3600.0
 WAIT_MAX_RETRIES = 20
+# After each send, watch at least this long for a bot wait/success
+# reply before sending the next message.
+REPLY_CHECK_MIN_SECONDS = 2.0
+# Accounts working in rotation during a run (Muhammad, 2026-12-18):
+# the first 3 logged-in accounts, in Switch-list order.
+ROTATION_ACCOUNTS = 3
 
 
 def parse_wait_seconds(text: str) -> float | None:
@@ -259,6 +265,27 @@ def parse_approved_reply(text: str) -> dict[str, str] | None:
     return {"username": username, "amount": amount}
 
 
+# Bot reply meaning the row just submitted is SUCCESSFUL (Muhammad,
+# 2026-12-18): after column A is sent, the bot asks for the next
+# Twit(X) login. Only replies arriving after A was submitted for the
+# current row count — see record_successful_row.
+SUCCESS_ROW_PHRASES = (
+    "enter the twit x acc login",
+    "enter the twitter acc login",
+    "enter the twit acc login",
+)
+
+
+def is_success_row_reply(text: str) -> bool:
+    """True for "✍️ Enter the Twit(X) acc login (username, email or
+    phone):" — case-insensitive; emoji/punctuation/spacing ignored."""
+    if not text:
+        return False
+    normalized = re.sub(r"[^a-z0-9]+", " ", text.lower()).strip()
+    normalized = re.sub(r"\s+", " ", normalized)
+    return any(phrase in normalized for phrase in SUCCESS_ROW_PHRASES)
+
+
 # --------------------------------------------------------------------------- #
 # State
 # --------------------------------------------------------------------------- #
@@ -266,6 +293,12 @@ config: dict[str, Any] = read_json(CONFIG_FILE, {})
 dataset: dict[str, Any] = read_json(DATASET_FILE, {})
 results: list[dict[str, Any]] = []  # memory only, never written to disk
 approved: list[dict[str, Any]] = []  # memory only, never written to disk
+# Full original rows the bot confirmed successful (memory only).
+successful_rows: list[dict[str, Any]] = []
+# Successful rows still owed a "❌ Cancel" message to the bot
+# (Muhammad, 2026-12-18). Memory only; survives Stop/Resume within
+# this backend so Cancel is sent exactly once per successful row.
+pending_cancel_rows: list[dict[str, Any]] = []
 
 telegram_state = "not_configured" if not config.get("api_id") else "disconnected"
 telegram_error = ""
@@ -276,6 +309,10 @@ avatar_bytes: bytes | None = None
 avatar_missing = False
 client: TelegramClient | None = None
 client_account_id: str | None = None  # account (or pending login) the client belongs to
+# One Telethon client per account, cached: the run rotation keeps up
+# to 3 accounts connected at once, and reusing the same client object
+# per account avoids two clients fighting over one session file.
+clients: dict[str, TelegramClient] = {}
 client_lock: asyncio.Lock | None = None
 accounts_store: dict[str, Any] = {"active_id": None, "accounts": []}
 pending_login: dict[str, Any] | None = None  # add / re-login in progress
@@ -309,20 +346,27 @@ run_state: dict[str, Any] = {
     "resume_row": None,
     "resume_step": None,
     "resume_step_label": "",
+    # 3-account rotation live view: one entry per working account.
+    "accounts": [],
+    "rotation_note": "",
 }
 run_task: asyncio.Task | None = None
 stop_requested = False
-run_context: dict[str, Any] = {"row": None, "step": None}
+run_context: dict[str, Any] = {"row": None, "step": None, "a_submitted_row": None}
+# Per-account run context for the 3-account rotation:
+# account_id -> {row, step, a_submitted_row}
+run_contexts: dict[str, dict[str, Any]] = {}
 
 # Resume position persisted to data/resume.json so even a backend
-# restart resumes where Stop paused. Shape:
-# {row, step} = 0-based NEXT row/step to send, phase "steps"|"final",
-# recorded = current step already sent+recorded (bot-wait resend must
-# not double-count), sent, dataset_key, last_message, last_label,
-# final_resend.
+# restart resumes where Stop paused. Version 2 (3-account rotation):
+# {version:2, dataset_key, sent, next_row (0-based next unassigned
+# row), reassign_rows [rows to hand out first], account_ids,
+# workers: {account_id: {row, step, phase, recorded, last_message,
+# last_label, final_resend}}, pending_cancels: [{row, account_id}]}.
+# A version-1 record {row, step, ...} from the single-account engine
+# is migrated on the next Start.
 resume_state: dict[str, Any] = read_json(RESUME_FILE, {}) or {}
-STEP_LABELS = ["Button 1", "Button 2", "Button 3",
-               "Column A", "Column B", "Column C", "Column D"]
+STEP_LABELS = ["Button 1", "Button 2", "Button 3", "Column A"]
 
 
 def dataset_key() -> str:
@@ -336,23 +380,40 @@ def dataset_key() -> str:
 def sync_resume_status() -> None:
     """Mirror resume_state into run_state for the status API/frontend."""
     if resume_state:
-        row = int(resume_state.get("row", 0))
-        step = int(resume_state.get("step", 0))
         run_state["can_resume"] = True
         run_state["user_paused"] = not run_state["running"]
-        run_state["resume_row"] = row + 1
-        run_state["resume_step"] = step + 1
-        run_state["resume_step_label"] = (
-            "Final reply wait" if resume_state.get("phase") == "final"
-            else (STEP_LABELS[step] if step < len(STEP_LABELS) else f"Step {step + 1}")
-        )
+        workers = resume_state.get("workers") or {}
+        first = next(iter(workers.values()), None)
+        if first is not None:
+            row = int(first.get("row", 0))
+            step = int(first.get("step", 0))
+            run_state["resume_row"] = row + 1
+            run_state["resume_step"] = step + 1
+            run_state["resume_step_label"] = (
+                "Final reply wait" if first.get("phase") == "final"
+                else (STEP_LABELS[step] if step < len(STEP_LABELS)
+                      else f"Step {step + 1}")
+            )
+        elif resume_state.get("version") == 2:
+            run_state["resume_row"] = int(resume_state.get("next_row", 0)) + 1
+            run_state["resume_step"] = 1
+            run_state["resume_step_label"] = STEP_LABELS[0]
+        else:  # legacy single-account record
+            row = int(resume_state.get("row", 0))
+            step = int(resume_state.get("step", 0))
+            run_state["resume_row"] = row + 1
+            run_state["resume_step"] = step + 1
+            run_state["resume_step_label"] = (
+                "Final reply wait" if resume_state.get("phase") == "final"
+                else (STEP_LABELS[step] if step < len(STEP_LABELS)
+                      else f"Step {step + 1}")
+            )
     else:
         run_state["can_resume"] = False
         run_state["user_paused"] = False
         run_state["resume_row"] = None
         run_state["resume_step"] = None
         run_state["resume_step_label"] = ""
-
 
 def save_resume() -> None:
     if resume_state:
@@ -363,21 +424,6 @@ def save_resume() -> None:
         except OSError:
             pass
     sync_resume_status()
-
-
-def set_resume_position(row: int, step: int, recorded: bool = False,
-                        phase: str = "steps", final_resend: bool = False,
-                        last_message: str = "", last_label: str = "") -> None:
-    resume_state.clear()
-    resume_state.update({
-        "row": row, "step": step, "phase": phase, "recorded": recorded,
-        "sent": run_state.get("sent", 0), "dataset_key": dataset_key(),
-        "last_message": last_message, "last_label": last_label,
-        "final_resend": final_resend,
-    })
-    save_resume()
-
-
 def clear_resume() -> None:
     resume_state.clear()
     save_resume()
@@ -627,6 +673,96 @@ def clear_approved_endpoint() -> dict[str, Any]:
             "message": "Approved usernames cleared."}
 
 
+def clear_successful_rows() -> int:
+    """Remove all successful rows (memory only — nothing on disk)."""
+    count = len(successful_rows)
+    successful_rows.clear()
+    return count
+
+
+def record_successful_row(text: str, account_id: str | None = None) -> dict[str, Any] | None:
+    """Keep the FULL original row when the bot confirms success.
+
+    Counts only if column A was already submitted for the current row
+    (a_submitted_row set by the run when the A message is sent; it
+    must equal the current row), so the same prompt arriving before
+    A is sent never marks a row successful. One entry per row."""
+    if not is_success_row_reply(text):
+        return None
+    context = run_contexts.get(account_id or "", run_context)
+    row_number = context.get("row")
+    if not isinstance(row_number, int) or row_number < 1:
+        return None
+    if context.get("a_submitted_row") != row_number:
+        return None
+    rows = dataset.get("rows", [])
+    if row_number > len(rows):
+        return None
+    key = f"{dataset_key()}|row:{row_number}"
+    if any(entry.get("_key") == key for entry in successful_rows):
+        return None  # same row already kept — do not double-count
+    full_row = list(rows[row_number - 1])
+    entry = {
+        "row": row_number,
+        "values": full_row,
+        "a_value": str(full_row[0]) if full_row else "",
+        "account_id": account_id,
+        "date": datetime.now().astimezone().strftime("%Y-%m-%d"),
+        "time": now_text(),
+        "_key": key,
+    }
+    successful_rows.append(entry)
+    if not any(c.get("row") == row_number for c in pending_cancel_rows):
+        # Cancel must go from the same account that submitted A.
+        pending_cancel_rows.append(
+            {"row": row_number, "sent": False, "account_id": account_id})
+    add_log(f"✅ Successful row {row_number} saved: {entry['a_value']}")
+    return entry
+
+
+def build_successful_xlsx() -> tuple[bytes, str, str]:
+    """Excel file with ONLY the successful rows, all original columns
+    (A, B, C, D, E, ... however many the uploaded file has).
+    Raises if none."""
+    if not successful_rows:
+        raise ApiError(400, "No successful rows yet.")
+    from openpyxl import Workbook
+
+    width = max(
+        [len(entry.get("values", [])) for entry in successful_rows]
+        + [max((len(r) for r in dataset.get("rows", [])), default=0)]
+    )
+    workbook = Workbook()
+    sheet = workbook.active
+    sheet.title = "Successful rows"
+    sheet.append([col_letter(i) for i in range(width)])
+    for entry in successful_rows:
+        values = list(entry.get("values", []))
+        values += [""] * (width - len(values))
+        sheet.append(values)
+        # Keep text that starts with "=" as text, never a formula.
+        for cell in sheet[sheet.max_row]:
+            if isinstance(cell.value, str) and cell.value.startswith("="):
+                cell.data_type = "s"
+    for i in range(width):
+        sheet.column_dimensions[col_letter(i)].width = 24
+    buffer = io.BytesIO()
+    workbook.save(buffer)
+    stamp = datetime.now().astimezone().strftime("%Y-%m-%d")
+    return (
+        buffer.getvalue(),
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        f"successful-rows-{stamp}.xlsx",
+    )
+
+
+def download_successful_xlsx() -> tuple[bytes, str, str]:
+    """Build the Excel file, then clear the list from the server."""
+    body, content_type, filename = build_successful_xlsx()
+    clear_successful_rows()
+    return body, content_type, filename
+
+
 def public_config() -> dict[str, Any]:
     """API hash is never returned — only whether it is set."""
     active = active_account()
@@ -705,6 +841,22 @@ def payload_bool(payload: dict[str, Any], key: str, default: bool = True) -> boo
     if isinstance(value, str):
         return value.strip().lower() in ("true", "1", "yes", "on")
     return bool(value)
+
+
+def fixed_workflow_steps(steps: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Fixed workflow (Muhammad, 2026-12-18): the button-name messages,
+    then ONLY column A from each row. Columns B, C, D... are never
+    submitted — they only ride along in the successful-rows download.
+    Drops any other Excel step an old cached page might still send."""
+    kept: list[dict[str, Any]] = []
+    a_kept = False
+    for step in steps:
+        if step.get("type") == "button":
+            kept.append(step)
+        elif step.get("type") == "excel" and step.get("column") == 0 and not a_kept:
+            kept.append(step)
+            a_kept = True
+    return kept
 
 
 def validate_workflow(bot: str, steps: list[dict[str, Any]]) -> tuple[list[str], list[str]]:
@@ -882,29 +1034,43 @@ async def get_client_lock() -> asyncio.Lock:
 
 
 async def disconnect_client() -> None:
+    """Disconnect the current (active/pending) client only; other
+    accounts' cached clients stay connected for the rotation."""
     global client, client_account_id
     if client is not None:
         try:
             await client.disconnect()
         except Exception:
             pass
+        if client_account_id and clients.get(client_account_id) is client:
+            clients.pop(client_account_id, None)
     client = None
     client_account_id = None
 
 
 async def connect_client(account_id: str, session_path: Path,
                          api_id: Any, api_hash: str) -> TelegramClient:
-    """Connect the single Telethon client for one account/pending login."""
+    """Connect (or reuse) the Telethon client for one account.
+    Clients are cached per account so up to 3 accounts can stay
+    connected at once during a run, and no session file is ever
+    opened by two clients at the same time."""
     global client, client_account_id
-    if client is not None and client_account_id != account_id:
-        await disconnect_client()
-    if client is None:
+    tg = clients.get(account_id)
+    if tg is None:
         SESSIONS_DIR.mkdir(parents=True, exist_ok=True)
-        client = TelegramClient(str(session_path), int(api_id), str(api_hash))
-        client_account_id = account_id
-    if not client.is_connected():
-        await client.connect()
-    return client
+        tg = TelegramClient(str(session_path), int(api_id), str(api_hash))
+        clients[account_id] = tg
+    if not tg.is_connected():
+        await tg.connect()
+    client = tg
+    client_account_id = account_id
+    return tg
+
+
+async def get_client_for_account(account: dict[str, Any]) -> TelegramClient:
+    """Client for a specific logged-in account (run rotation)."""
+    return await connect_client(account["id"], session_path_for(account),
+                                account["api_id"], account["api_hash"])
 
 
 async def get_client() -> TelegramClient:
@@ -1002,6 +1168,15 @@ def health() -> dict[str, Any]:
     return {"ok": True, "time": now_text()}
 
 
+def rotation_accounts() -> list[dict[str, Any]]:
+    """First 3 logged-in accounts, in Switch-list order (Muhammad,
+    2026-12-18: automatic, no picker). Fewer if fewer are logged in."""
+    usable = [a for a in account_list()
+              if a.get("api_id") and a.get("api_hash")
+              and not a.get("needs_login")]
+    return usable[:ROTATION_ACCOUNTS]
+
+
 def status() -> dict[str, Any]:
     active = active_account()
     return {
@@ -1034,6 +1209,8 @@ def status() -> dict[str, Any]:
         "work_finished": work_finished(),
         "approved_count": len(approved),
         "approved_last": approved[-1].get("username", "") if approved else "",
+        "successful_count": len(successful_rows),
+        "successful_last": successful_rows[-1].get("a_value", "") if successful_rows else "",
     }
 
 
@@ -1066,7 +1243,7 @@ def save_config_endpoint(payload: dict[str, Any]) -> dict[str, Any]:
             active["phone_masked"] = mask_phone(phone)
         save_accounts()
     config["bot"] = payload_str(payload, "bot").strip()
-    config["steps"] = normalize_steps(payload.get("steps"))
+    config["steps"] = fixed_workflow_steps(normalize_steps(payload.get("steps")))
     config["has_header"] = False
     save_config()
     errors, warnings = validate_workflow(config["bot"], config["steps"])
@@ -1074,7 +1251,7 @@ def save_config_endpoint(payload: dict[str, Any]) -> dict[str, Any]:
 
 
 def validate_endpoint(payload: dict[str, Any]) -> dict[str, Any]:
-    steps = normalize_steps(payload.get("steps"))
+    steps = fixed_workflow_steps(normalize_steps(payload.get("steps")))
     errors, warnings = validate_workflow(payload_str(payload, "bot"), steps)
     rows = data_rows_for(False)
     wait_per_row = sum(float(s.get("wait", 0)) for s in steps)
@@ -1483,6 +1660,8 @@ def upload(name: str, raw: bytes, has_header: bool = False) -> dict[str, Any]:
         "rows": rows,
     }
     write_json(DATASET_FILE, dataset, private=True)
+    clear_successful_rows()  # new file = new work; old successes belong to the old file
+    pending_cancel_rows.clear()
     clear_work_finished_flag()  # new file = new work; refresh keeps it
     config["has_header"] = has_header
     save_config()
@@ -1512,6 +1691,8 @@ def delete_dataset() -> dict[str, Any]:
         DATASET_FILE.unlink(missing_ok=True)
     except OSError:
         write_json(DATASET_FILE, {}, private=True)
+    clear_successful_rows()
+    pending_cancel_rows.clear()
     clear_resume()
     run_state.update({"sent": 0, "total_rows": 0, "total_messages": 0,
                       "current_row": None, "current_step": None,
@@ -1567,6 +1748,8 @@ def cleanup_work_data() -> dict[str, Any]:
         pass
     clear_resume()
     approved.clear()
+    successful_rows.clear()
+    pending_cancel_rows.clear()
     results.clear()
     _remove_legacy_work_files()
     clear_work_finished_flag()
@@ -1599,477 +1782,729 @@ async def interruptible_sleep(seconds: float) -> None:
 
 
 async def run_workflow(bot: str, steps: list[dict[str, Any]], has_header: bool,
-                       reply_wait: float, resume: dict[str, Any] | None = None) -> None:
-    """Run rows x steps. Stop pauses at the exact position (persisted);
-    the next Start resumes there — completed steps are never re-sent,
-    a step the bot rejected with a wait reply is re-sent on resume."""
+                       reply_wait: float, resume: dict[str, Any] | None = None,
+                       account_ids: list[str] | None = None) -> None:
+    """3-account rotation run (Muhammad, 2026-12-18).
+
+    The first 3 logged-in accounts work at the same time, each on its
+    own row: Button 1, Button 2, Button 3, column A only. When the
+    bot tells one account to wait, that account pauses with its own
+    countdown and resends the same step afterwards, while the other
+    accounts keep working — nobody's wait blocks the others. Rows are
+    handed out dynamically to whichever account is free, so no row is
+    processed twice or lost. Stop pauses every account at its exact
+    row/step (persisted); Resume continues each one from there.
+    Success ("Enter the Twit(X) acc login" after A) saves the full
+    row once and sends "❌ Cancel" once, from the same account."""
     global stop_requested
     rows = data_rows_for(has_header)
     resuming = bool(resume)
-    start_row = int(resume.get("row", 0)) if resume else 0
-    start_step = int(resume.get("step", 0)) if resume else 0
-    start_phase = str(resume.get("phase", "steps")) if resume else "steps"
-    start_recorded = bool(resume.get("recorded")) if resume else False
-    run_state.update(
-        {
-            "running": True,
-            "started_at": now_text(),
-            "finished_at": None,
-            "current_row": None,
-            "total_rows": len(rows),
-            "current_step": None,
-            "current_step_label": "",
-            "total_messages": len(rows) * len(steps),
-            "sent": int(resume.get("sent", 0) or 0) if resume else 0,
-            "last_sent": run_state.get("last_sent", "") if resume else "",
-            "last_reply": run_state.get("last_reply", "") if resume else "",
-            "last_reply_time": run_state.get("last_reply_time", "") if resume else "",
-            "paused": False,
-            "wait_remaining": 0,
-            "wait_total": 0,
-            "wait_message": "",
-            "error": "",
-            "user_paused": False,
-            "stop_requested": False,
+
+    # --- which accounts work -------------------------------------------------
+    wanted_ids = account_ids or (resume or {}).get("account_ids") or \
+        [a["id"] for a in rotation_accounts()]
+    accounts = [a for a in (find_account(i) for i in wanted_ids)
+                if a and a.get("api_id") and a.get("api_hash")
+                and not a.get("needs_login")]
+    if not accounts:
+        accounts = rotation_accounts()
+    if not accounts:
+        run_state.update({"running": False, "error": "Not logged in to Telegram. Login first."})
+        add_log("Run problem: no logged-in Telegram account.", "error")
+        return
+
+    # --- shared assignment / resume state ------------------------------------
+    shared: dict[str, Any] = {
+        "next_row": 0,
+        "reassign_rows": [],
+        "account_ids": [a["id"] for a in accounts],
+    }
+    worker_positions: dict[str, dict[str, Any] | None] = {a["id"]: None for a in accounts}
+    sent_start = 0
+    if resume:
+        sent_start = int(resume.get("sent", 0) or 0)
+        if resume.get("version") == 2:
+            shared["next_row"] = int(resume.get("next_row", 0) or 0)
+            shared["reassign_rows"] = [int(r) for r in resume.get("reassign_rows", [])
+                                       if isinstance(r, int) and 0 <= r < len(rows)]
+            for aid, pos in (resume.get("workers") or {}).items():
+                if not isinstance(pos, dict):
+                    continue
+                row_idx = int(pos.get("row", -1))
+                if not (0 <= row_idx < len(rows)):
+                    continue
+                if aid in worker_positions:
+                    worker_positions[aid] = dict(pos)
+                elif row_idx not in shared["reassign_rows"]:
+                    # That account is gone — hand its row to another.
+                    shared["reassign_rows"].append(row_idx)
+            for entry in resume.get("pending_cancels", []):
+                if isinstance(entry, dict) and not any(
+                        c.get("row") == entry.get("row") for c in pending_cancel_rows):
+                    pending_cancel_rows.append({
+                        "row": entry.get("row"), "sent": bool(entry.get("sent")),
+                        "account_id": entry.get("account_id"),
+                    })
+        else:
+            # Legacy single-account pause position -> first account.
+            row_idx = int(resume.get("row", 0) or 0)
+            step_idx = int(resume.get("step", 0) or 0)
+            if resume.get("phase") == "final" and rows:
+                worker_positions[accounts[0]["id"]] = {
+                    "row": len(rows) - 1, "step": len(steps) - 1,
+                    "phase": "final", "recorded": True,
+                    "last_message": resume.get("last_message", ""),
+                    "last_label": resume.get("last_label", ""),
+                    "final_resend": bool(resume.get("final_resend")),
+                }
+                shared["next_row"] = len(rows)
+            elif 0 <= row_idx < len(rows) and step_idx < len(steps):
+                worker_positions[accounts[0]["id"]] = {
+                    "row": row_idx, "step": step_idx, "phase": "steps",
+                    "recorded": bool(resume.get("recorded")),
+                    "last_message": resume.get("last_message", ""),
+                    "last_label": resume.get("last_label", ""),
+                    "final_resend": False,
+                }
+                shared["next_row"] = row_idx + 1
+            elif 0 <= row_idx < len(rows):
+                # Old 7-step position past column A: row already done.
+                shared["next_row"] = row_idx + 1
+            else:
+                shared["next_row"] = len(rows)
+
+    rotation_note = ""
+    if len(accounts) < ROTATION_ACCOUNTS:
+        rotation_note = (
+            f"Only {len(accounts)} Telegram account(s) logged in — "
+            f"rotation is using {len(accounts)}. "
+            f"Login {ROTATION_ACCOUNTS - len(accounts)} more for the full "
+            f"{ROTATION_ACCOUNTS}-account rotation."
+        )
+
+    views: dict[str, dict[str, Any]] = {}
+    for account in accounts:
+        views[account["id"]] = {
+            "id": account["id"],
+            "name": account.get("name", ""),
+            "username": account.get("username", ""),
+            "phone_masked": account.get("phone_masked") or mask_phone(account.get("phone", "")),
+            "row": None, "step_label": "", "state": "starting",
+            "wait_remaining": 0, "last_sent": "", "last_reply": "",
         }
-    )
+    run_state.update({
+        "running": True,
+        "started_at": now_text(),
+        "finished_at": None,
+        "current_row": None,
+        "total_rows": len(rows),
+        "current_step": None,
+        "current_step_label": "",
+        "total_messages": len(rows) * len(steps),
+        "sent": sent_start,
+        "paused": False,
+        "wait_remaining": 0,
+        "wait_total": 0,
+        "wait_message": "",
+        "error": "",
+        "user_paused": False,
+        "stop_requested": False,
+        "accounts": list(views.values()),
+        "rotation_note": rotation_note,
+    })
+    if not resuming:
+        run_state["last_sent"] = ""
+        run_state["last_reply"] = ""
+        run_state["last_reply_time"] = ""
     sync_resume_status()
-    handler = None
-    # bot wait instructions collect here: (time, seconds, reply text)
-    pending_waits: deque[tuple[float, float, str]] = deque()
-    # bot skip-row replies collect here: (time, reply text, row at arrival)
-    pending_skips: deque[tuple[float, str, Any]] = deque()
-    last_message = str(resume.get("last_message", "")) if resume else ""
-    last_label = str(resume.get("last_label", "")) if resume else ""
-    stopped = False
-    completed = False
-    skip_final_wait = False  # last row skipped by bot reply: finish cleanly
+    if rotation_note:
+        add_log(rotation_note, "warning")
+    add_log(
+        f"{'Resumed' if resuming else 'Started'}: bot {bot}, {len(rows)} rows, "
+        f"{len(steps)} messages per row, {len(accounts)} account(s) in rotation."
+    )
+
+    def persist() -> None:
+        """Save the exact per-account positions (crash/Stop safe)."""
+        resume_state.clear()
+        resume_state.update({
+            "version": 2,
+            "dataset_key": dataset_key(),
+            "sent": run_state.get("sent", 0),
+            "next_row": shared["next_row"],
+            "reassign_rows": list(shared["reassign_rows"]),
+            "account_ids": list(shared["account_ids"]),
+            "workers": {aid: pos for aid, pos in worker_positions.items() if pos},
+            "pending_cancels": [
+                {"row": c.get("row"), "sent": bool(c.get("sent")),
+                 "account_id": c.get("account_id")}
+                for c in pending_cancel_rows
+            ],
+        })
+        save_resume()
+
+    def sync_global_view() -> None:
+        waiting = [v for v in views.values() if v["state"] == "waiting"]
+        run_state["paused"] = bool(views) and len(waiting) == len(views)
+        run_state["wait_remaining"] = (
+            min(v["wait_remaining"] for v in waiting) if waiting else 0)
+        run_state["accounts"] = list(views.values())
 
     def step_label_for(step_index: int, step: dict[str, Any]) -> str:
         if step["type"] == "button":
             return f"Button {step_index}"
         return f"{col_letter(int(step.get('column', 0)))} column"
 
-    def advance(row_idx: int, step_idx: int) -> None:
-        """Persist the NEXT position after a finished/skipped step."""
-        nxt_row, nxt_step = row_idx, step_idx + 1
-        if nxt_step >= len(steps):
-            nxt_row, nxt_step = row_idx + 1, 0
-        if nxt_row >= len(rows):
-            if last_message and reply_wait > 0:
-                set_resume_position(len(rows) - 1, len(steps) - 1, recorded=True,
-                                    phase="final", final_resend=False,
-                                    last_message=last_message, last_label=last_label)
-            else:
-                clear_resume()
-        else:
-            set_resume_position(nxt_row, nxt_step, recorded=False,
-                                last_message=last_message, last_label=last_label)
+    class Worker:
+        def __init__(self, account: dict[str, Any]) -> None:
+            self.account = account
+            self.id = account["id"]
+            self.label = account.get("name") or account.get("username") or \
+                account.get("phone_masked") or self.id
+            self.tg: Any = None
+            self.entity: Any = None
+            self.handler: Any = None
+            self.context: dict[str, Any] = {
+                "row": None, "step": None, "a_submitted_row": None}
+            run_contexts[self.id] = self.context
+            self.pending_waits: deque[tuple[float, float, str]] = deque()
+            self.pending_skips: deque[tuple[float, str, Any]] = deque()
+            self.view = views[self.id]
+            pos = worker_positions.get(self.id)
+            if pos and pos.get("phase") == "final":
+                # Last row's A was already submitted before the pause.
+                self.context["a_submitted_row"] = int(pos["row"]) + 1
+                self.context["row"] = int(pos["row"]) + 1
 
-    try:
-        tg = await get_client()
-        entity = await tg.get_entity(bot)
-
-        async def on_reply(event: Any) -> None:
-            text = (event.raw_text or "").strip()
-            if not text:
-                text = "(message/file without text)"
+        # -- reply handling --------------------------------------------------
+        async def on_reply(self, event: Any) -> None:
+            text = (event.raw_text or "").strip() or "(message/file without text)"
             entry = {
                 "time": now_text(),
                 "date": datetime.now().astimezone().strftime("%Y-%m-%d"),
-                "row": run_context.get("row"),
-                "step": run_context.get("step"),
-                "type": "reply",
-                "sent": "",
-                "reply": text,
+                "row": self.context.get("row"),
+                "step": self.context.get("step"),
+                "type": "reply", "sent": "", "reply": text,
+                "account_id": self.id,
             }
             results.append(entry)
+            self.view["last_reply"] = text
             run_state["last_reply"] = text
             run_state["last_reply_time"] = entry["time"]
-            add_log(f"Bot reply: {text[:300]}")
+            add_log(f"[{self.label}] Bot reply: {text[:300]}")
             _msg = getattr(event, "message", None)
-            record_approved(text, row=run_context.get("row"),
-                            message_id=getattr(_msg, "id", None) or getattr(event, "id", None))
+            record_approved(
+                text, row=self.context.get("row"),
+                message_id=getattr(_msg, "id", None) or getattr(event, "id", None))
+            if record_successful_row(text, account_id=self.id):
+                persist()  # Cancel owed survives a crash/restart
             if is_skip_row_reply(text):
-                # Skip-row wins over any wait wording in the same reply.
-                pending_skips.append((time.monotonic(), text, run_context.get("row")))
+                self.pending_skips.append((time.monotonic(), text, self.context.get("row")))
             else:
                 wait_seconds = parse_wait_seconds(text)
                 if wait_seconds is not None:
-                    pending_waits.append((time.monotonic(), wait_seconds, text))
+                    self.pending_waits.append((time.monotonic(), wait_seconds, text))
 
-        handler = on_reply
-        tg.add_event_handler(handler, events.NewMessage(from_users=entity))
-        if resuming and start_phase == "final":
-            add_log(f"Resumed: bot {bot}, final reply wait.")
-        elif resuming:
-            add_log(f"Resumed from row {start_row + 1}, step {start_step + 1} "
-                    f"({STEP_LABELS[start_step] if start_step < len(STEP_LABELS) else 'step'}): "
-                    f"bot {bot}, {len(rows)} rows.")
-        else:
-            add_log(f"Started: bot {bot}, {len(rows)} rows, {len(steps)} messages per row.")
-
-        def consume_pending_wait() -> tuple[float, str] | None:
-            if not pending_waits:
+        def consume_pending_wait(self) -> tuple[float, str] | None:
+            if not self.pending_waits:
                 return None
-            _ts, seconds, text = pending_waits.popleft()
-            pending_waits.clear()  # drop duplicates of the same instruction
+            _ts, seconds, text = self.pending_waits.popleft()
+            self.pending_waits.clear()
             return seconds, text
 
-        def consume_pending_skip(current_row: int | None = None) -> str | None:
-            """Return a pending skip-row reply for current_row, if any.
-            A reply that arrived during an earlier, already-finished row
-            is stale and dropped. Skip-row wins: pending waits are dropped."""
-            while pending_skips:
-                _ts, text, row_at_arrival = pending_skips.popleft()
+        def consume_pending_skip(self, current_row: int | None = None) -> str | None:
+            while self.pending_skips:
+                _ts, text, row_at_arrival = self.pending_skips.popleft()
                 if (current_row is not None and isinstance(row_at_arrival, int)
                         and row_at_arrival < current_row):
-                    continue  # that row already finished; nothing to skip
-                pending_skips.clear()  # drop duplicates
-                pending_waits.clear()
+                    continue
+                self.pending_skips.clear()
+                self.pending_waits.clear()
                 return text
             return None
 
-        async def pause_countdown(seconds: float, message: str) -> None:
-            """Send nothing during the wait; live panel shows the countdown."""
+        async def pause_countdown(self, seconds: float, message: str) -> None:
+            """This account waits; the others keep working."""
             total = max(1, int(seconds + 0.999))
-            run_state.update(
-                {"paused": True, "wait_total": total, "wait_remaining": total, "wait_message": message}
-            )
+            self.view.update({"state": "waiting", "wait_remaining": total})
+            run_state["wait_total"] = total
+            run_state["wait_message"] = message
+            sync_global_view()
             add_log(
-                f"⏳ Bot asked to wait — paused for {total} seconds, "
-                "then it resumes from where it stopped.",
-                "warning",
-            )
+                f"[{self.label}] ⏳ Bot asked to wait — paused for {total} "
+                "seconds, then it resumes from where it stopped. "
+                "Other accounts keep working.", "warning")
             end = time.monotonic() + max(0.0, seconds)
-            while not stop_requested and not pending_skips:
+            while not stop_requested and not self.pending_skips:
                 remaining = end - time.monotonic()
                 if remaining <= 0:
                     break
-                run_state["wait_remaining"] = max(0, int(remaining + 0.999))
+                self.view["wait_remaining"] = max(0, int(remaining + 0.999))
+                sync_global_view()
                 await asyncio.sleep(min(0.25, remaining))
-            run_state.update({"paused": False, "wait_remaining": 0, "wait_total": 0, "wait_message": ""})
-            if not stop_requested and not pending_skips:
-                add_log("Wait over — resuming from where it stopped.")
+            self.view.update({"state": "working", "wait_remaining": 0})
+            sync_global_view()
+            if not stop_requested and not self.pending_skips:
+                add_log(f"[{self.label}] Wait over — resuming from where it stopped.")
 
-        async def send_with_floodwait(message: str, row_index: int | None = None) -> str:
-            """Send; on Telegram FloodWait, pause and resend the same message.
-            Returns "sent" | "stopped" (not sent) | "skipped" | "skip_row"."""
+        async def send_with_floodwait(self, message: str,
+                                      row_index: int | None = None) -> str:
             attempts = 0
             while not stop_requested:
-                if consume_pending_skip(row_index) is not None:
+                if self.consume_pending_skip(row_index) is not None:
                     return "skip_row"
                 try:
-                    await tg.send_message(entity, message)
+                    await self.tg.send_message(self.entity, message)
                     return "sent"
                 except FloodWaitError as exc:
                     attempts += 1
                     if attempts > WAIT_MAX_RETRIES:
-                        add_log("Telegram asked to wait too many times — message skipped.", "warning")
+                        add_log(f"[{self.label}] Telegram asked to wait too "
+                                "many times — message skipped.", "warning")
                         return "skipped"
-                    await pause_countdown(exc.seconds + 1, f"Telegram asked to wait: {exc.seconds} seconds")
+                    await self.pause_countdown(
+                        exc.seconds + 1,
+                        f"Telegram asked to wait: {exc.seconds} seconds")
             return "stopped"
 
-        async def wait_window(seconds: float) -> bool:
-            """Step wait; returns early if the bot says wait."""
+        def success_recorded(self, row_index: int) -> bool:
+            return any(e.get("row") == row_index for e in successful_rows)
+
+        async def wait_window(self, seconds: float,
+                              success_row: int | None = None) -> bool:
             end = time.monotonic() + max(0.0, seconds)
             while not stop_requested:
-                if pending_waits or pending_skips:
+                if self.pending_waits or self.pending_skips:
+                    return True
+                if success_row is not None and self.success_recorded(success_row):
                     return True
                 remaining = end - time.monotonic()
                 if remaining <= 0:
                     break
-                await asyncio.sleep(min(0.25, remaining))
-            return bool(pending_waits or pending_skips)
+                await asyncio.sleep(min(0.1, remaining))
+            return bool(self.pending_waits or self.pending_skips
+                        or (success_row is not None
+                            and self.success_recorded(success_row)))
 
-        async def attempt_step(row_index: int, step_index: int, step: dict[str, Any],
-                               step_label: str, message: str, recorded: bool) -> str:
-            """One step incl. bot-wait pause+resend loop.
-            Returns "done" | "skipped" | "skip_row" | "stop_resend" | "stop_next".
-            skip_row: bot said the login is already used — abandon the
-            rest of this row. stop_resend: resume must re-send this step
-            (not sent yet, or bot rejected it with a wait reply).
-            stop_next: step is sent and accepted; resume continues with
-            the next step."""
-            nonlocal last_message, last_label
+        def set_position(self, row_idx: int, step_idx: int, recorded: bool,
+                         phase: str = "steps", final_resend: bool = False,
+                         last_message: str = "", last_label: str = "") -> None:
+            worker_positions[self.id] = {
+                "row": row_idx, "step": step_idx, "phase": phase,
+                "recorded": recorded, "last_message": last_message,
+                "last_label": last_label, "final_resend": final_resend,
+            }
+            persist()
+
+        async def send_pending_cancels(self, up_to_row: int | None = None,
+                                       wait_seconds: float = 2.0) -> bool:
+            """Send "❌ Cancel" once per successful row of THIS account.
+            Wait/FloodWait pause+resend like any step; Stop keeps it
+            pending so Resume sends it — never twice."""
+            while True:
+                entry = next(
+                    (c for c in pending_cancel_rows
+                     if c.get("account_id") in (self.id, None)
+                     and (up_to_row is None or int(c.get("row", 0)) <= up_to_row)),
+                    None)
+                if entry is None:
+                    return True
+                entry["account_id"] = self.id
+                cancel_row = int(entry.get("row", 0))
+                attempts = 0
+                while True:
+                    if stop_requested:
+                        persist()
+                        return False
+                    pending = self.consume_pending_wait()
+                    if pending is not None and entry.get("sent"):
+                        seconds, text = pending
+                        attempts += 1
+                        if attempts > WAIT_MAX_RETRIES:
+                            add_log(f"[{self.label}] Bot asked to wait too "
+                                    "many times — Cancel skipped.", "warning")
+                            pending_cancel_rows.remove(entry)
+                            persist()
+                            break
+                        await self.pause_countdown(seconds + 1, text)
+                        if stop_requested:
+                            persist()
+                            return False
+                        entry["sent"] = False
+                    outcome = await self.send_with_floodwait("❌ Cancel", cancel_row)
+                    if outcome in ("skip_row", "skipped"):
+                        pending_cancel_rows.remove(entry)
+                        persist()
+                        break
+                    if outcome == "stopped":
+                        persist()
+                        return False
+                    entry["sent"] = True
+                    persist()
+                    self.view["last_sent"] = "❌ Cancel"
+                    run_state["last_sent"] = "❌ Cancel"
+                    add_log(f"[{self.label}] Row {cancel_row} successful — sent: ❌ Cancel")
+                    window = max(float(wait_seconds), REPLY_CHECK_MIN_SECONDS)
+                    if await self.wait_window(window):
+                        while self.pending_skips and isinstance(self.pending_skips[0][2], int) \
+                                and self.pending_skips[0][2] <= cancel_row:
+                            self.pending_skips.popleft()
+                        if self.pending_waits:
+                            if stop_requested:
+                                persist()
+                                return False
+                            continue
+                    pending_cancel_rows.remove(entry)
+                    persist()
+                    break
+
+        async def attempt_step(self, row_index: int, step_index: int,
+                               step: dict[str, Any], step_label: str,
+                               message: str, recorded: bool,
+                               last_message: str, last_label: str) -> tuple[str, str, str]:
+            """One step incl. bot-wait pause+resend for this account.
+            Returns (outcome, last_message, last_label)."""
             attempts = 0
+            is_column_a = step["type"] == "excel" and int(step.get("column", 0)) == 0
             while not stop_requested:
-                if consume_pending_skip(row_index) is not None:
-                    return "skip_row"
-                pending = consume_pending_wait()
+                if self.consume_pending_skip(row_index) is not None:
+                    return "skip_row", last_message, last_label
+                pending = self.consume_pending_wait()
                 if pending is not None:
                     seconds, text = pending
                     attempts += 1
                     if attempts > WAIT_MAX_RETRIES:
-                        add_log(
-                            f"Row {row_index}, {step_label}: bot asked to wait too many times — step skipped.",
-                            "warning",
-                        )
-                        return "skipped"
-                    await pause_countdown(seconds + 1, text)
+                        add_log(f"[{self.label}] Row {row_index}, {step_label}: "
+                                "bot asked to wait too many times — step skipped.",
+                                "warning")
+                        return "skipped", last_message, last_label
+                    await self.pause_countdown(seconds + 1, text)
                     if stop_requested:
-                        set_resume_position(row_index - 1, step_index - 1, recorded=recorded,
-                                            last_message=last_message, last_label=last_label)
-                        return "stop_resend"
-                    # after the pause the same step message is resent (below)
-                outcome = await send_with_floodwait(message, row_index)
+                        self.set_position(row_index - 1, step_index - 1, recorded,
+                                          last_message=last_message,
+                                          last_label=last_label)
+                        return "stop_resend", last_message, last_label
+                outcome = await self.send_with_floodwait(message, row_index)
                 if outcome == "skip_row":
-                    return "skip_row"
+                    return "skip_row", last_message, last_label
                 if outcome == "stopped":
-                    set_resume_position(row_index - 1, step_index - 1, recorded=recorded,
-                                        last_message=last_message, last_label=last_label)
-                    return "stop_resend"
+                    self.set_position(row_index - 1, step_index - 1, recorded,
+                                      last_message=last_message,
+                                      last_label=last_label)
+                    return "stop_resend", last_message, last_label
                 if outcome == "skipped":
-                    return "skipped"
+                    return "skipped", last_message, last_label
+                self.view["last_sent"] = message
                 run_state["last_sent"] = message
-                last_message = message
-                last_label = step_label
+                last_message, last_label = message, step_label
+                if is_column_a:
+                    self.context["a_submitted_row"] = row_index
                 if not recorded:
                     recorded = True
                     run_state["sent"] += 1
-                    results.append(
-                        {
-                            "time": now_text(),
-                            "date": datetime.now().astimezone().strftime("%Y-%m-%d"),
-                            "row": row_index,
-                            "step": step_index,
-                            "type": step["type"],
-                            "sent": message,
-                            "reply": "",
-                        }
-                    )
-                    add_log(f"Row {row_index}, step {step_index} sent: {message[:300]}")
+                    results.append({
+                        "time": now_text(),
+                        "date": datetime.now().astimezone().strftime("%Y-%m-%d"),
+                        "row": row_index, "step": step_index,
+                        "type": step["type"], "sent": message, "reply": "",
+                        "account_id": self.id,
+                    })
+                    add_log(f"[{self.label}] Row {row_index}, step {step_index} "
+                            f"sent: {message[:300]}")
                 else:
-                    add_log(f"Row {row_index}, {step_label} resent: {message[:300]}")
-                # watch at least 2s to catch a bot wait reply
-                window = max(float(step.get("wait", 0)), 2.0)
+                    add_log(f"[{self.label}] Row {row_index}, {step_label} "
+                            f"resent: {message[:300]}")
+                persist()
+                window = max(float(step.get("wait", 0)), REPLY_CHECK_MIN_SECONDS)
+                if is_column_a:
+                    # Give the success prompt time to arrive before
+                    # this account moves on (others keep working).
+                    window = max(window, float(reply_wait))
                 window_end = time.monotonic() + window
-                if await wait_window(window):
-                    if consume_pending_skip(row_index) is not None:
-                        # finish the normal per-message wait, then skip row
+                if await self.wait_window(
+                        window, success_row=row_index if is_column_a else None):
+                    if is_column_a and self.success_recorded(row_index) \
+                            and not self.pending_waits and not self.pending_skips:
+                        return "done", last_message, last_label
+                    if self.consume_pending_skip(row_index) is not None:
                         await interruptible_sleep(window_end - time.monotonic())
-                        return "skip_row"
+                        return "skip_row", last_message, last_label
                     if stop_requested:
-                        # bot rejected this step — resume re-sends it
-                        set_resume_position(row_index - 1, step_index - 1, recorded=True,
-                                            last_message=last_message, last_label=last_label)
-                        return "stop_resend"
-                    continue  # pause, then resend the same message
+                        self.set_position(row_index - 1, step_index - 1, True,
+                                          last_message=last_message,
+                                          last_label=last_label)
+                        return "stop_resend", last_message, last_label
+                    if self.pending_waits:
+                        continue  # pause, then resend the same message
+                    return "done", last_message, last_label
                 if stop_requested:
-                    return "stop_next"
-                return "done"
-            # Stop pressed before this step was (re)sent. A skip-row
-            # reply still wins: resume must start at the next row.
-            if consume_pending_skip(row_index) is not None:
-                return "skip_row"
-            set_resume_position(row_index - 1, step_index - 1, recorded=recorded,
-                                last_message=last_message, last_label=last_label)
-            return "stop_resend"
+                    return "stop_next", last_message, last_label
+                return "done", last_message, last_label
+            if self.consume_pending_skip(row_index) is not None:
+                return "skip_row", last_message, last_label
+            self.set_position(row_index - 1, step_index - 1, recorded,
+                              last_message=last_message, last_label=last_label)
+            return "stop_resend", last_message, last_label
 
-        if start_phase != "final":
-            for row_idx in range(start_row, len(rows)):
-                if stopped:
-                    break
-                row = rows[row_idx]
-                row_index = row_idx + 1
-                run_state["current_row"] = row_index
-                if not (resuming and row_idx == start_row and start_step > 0):
-                    add_log(f"— Row {row_index} started —")
-                first_step = start_step if row_idx == start_row else 0
-                for step_idx in range(first_step, len(steps)):
-                    step = steps[step_idx]
-                    step_index = step_idx + 1
-                    if stop_requested:
-                        set_resume_position(row_idx, step_idx,
-                                            recorded=start_recorded if (row_idx == start_row and step_idx == start_step) else False,
-                                            last_message=last_message, last_label=last_label)
-                        stopped = True
-                        break
-                    run_context.update({"row": row_index, "step": step_index})
-                    step_label = step_label_for(step_index, step)
-                    run_state["current_step"] = step_index
-                    run_state["current_step_label"] = step_label
-                    if step["type"] == "button":
-                        message = str(step.get("text", "")).strip()
+        async def process_row(self, row_idx: int, start_step: int,
+                              start_recorded: bool,
+                              last_message: str, last_label: str) -> str:
+            """Returns "done" | "skip_row" | "stopped"."""
+            row = rows[row_idx]
+            row_index = row_idx + 1
+            self.view.update({"row": row_index, "state": "working"})
+            run_state["current_row"] = row_index
+            if start_step == 0:
+                add_log(f"[{self.label}] — Row {row_index} started —")
+            for step_idx in range(start_step, len(steps)):
+                step = steps[step_idx]
+                step_index = step_idx + 1
+                recorded = start_recorded if step_idx == start_step else False
+                if stop_requested:
+                    self.set_position(row_idx, step_idx, recorded,
+                                      last_message=last_message,
+                                      last_label=last_label)
+                    return "stopped"
+                self.context.update({"row": row_index, "step": step_index})
+                step_label = step_label_for(step_index, step)
+                self.view["step_label"] = step_label
+                run_state["current_step"] = step_index
+                run_state["current_step_label"] = step_label
+                if step["type"] == "button":
+                    message = str(step.get("text", "")).strip()
+                else:
+                    column = int(step.get("column", 0))
+                    value = row[column] if column < len(row) else ""
+                    message = str(step.get("template", "{value}")).replace(
+                        "{value}", str(value))
+                self.set_position(row_idx, step_idx, recorded,
+                                  last_message=last_message, last_label=last_label)
+                if not message.strip():
+                    add_log(f"[{self.label}] Row {row_index}, step {step_index}: "
+                            "nothing to send, skipped.", "warning")
+                    continue
+                outcome, last_message, last_label = await self.attempt_step(
+                    row_index, step_index, step, step_label, message,
+                    recorded, last_message, last_label)
+                if outcome in ("done", "skipped", "skip_row", "stop_next"):
+                    if not await self.send_pending_cancels(
+                            up_to_row=row_index,
+                            wait_seconds=float(step.get("wait", 0))):
+                        if outcome == "stop_next" or stop_requested:
+                            # Row itself is finished; Cancel stays
+                            # pending for Resume.
+                            if step_idx + 1 < len(steps):
+                                self.set_position(row_idx, step_idx + 1, False,
+                                                  last_message=last_message,
+                                                  last_label=last_label)
+                            else:
+                                worker_positions[self.id] = None
+                                persist()
+                            return "stopped"
+                if outcome == "skip_row":
+                    add_log(f"[{self.label}] Bot: login already used — "
+                            f"skipping row {row_index}.", "warning")
+                    worker_positions[self.id] = None
+                    persist()
+                    return "skip_row"
+                if outcome == "stop_next":
+                    if step_idx + 1 < len(steps):
+                        self.set_position(row_idx, step_idx + 1, False,
+                                          last_message=last_message,
+                                          last_label=last_label)
                     else:
-                        column = int(step.get("column", 0))
-                        value = row[column] if column < len(row) else ""
-                        message = str(step.get("template", "{value}")).replace("{value}", str(value))
-                    recorded = start_recorded if (row_idx == start_row and step_idx == start_step) else False
-                    # Persist current position before sending, so a crash
-                    # or Stop here resumes at exactly this step.
-                    set_resume_position(row_idx, step_idx, recorded=recorded,
-                                        last_message=last_message, last_label=last_label)
-                    if not message.strip():
-                        add_log(f"Row {row_index}, step {step_index}: nothing to send, skipped.", "warning")
-                        advance(row_idx, step_idx)
-                        continue
-                    outcome = await attempt_step(row_index, step_index, step,
-                                                 step_label, message, recorded)
-                    if outcome == "skip_row":
-                        # Bot: login already used — abandon rest of row.
-                        if row_idx + 1 < len(rows):
-                            add_log(
-                                f"Bot: login already used — skipping row {row_index}, "
-                                "starting next row.",
-                                "warning",
-                            )
-                            set_resume_position(row_idx + 1, 0, recorded=False,
-                                                last_message=last_message, last_label=last_label)
-                            if stop_requested:
-                                stopped = True
-                            break  # next row (or paused at its start)
-                        add_log(
-                            f"Bot: login already used — skipping row {row_index} "
-                            "(last row), finishing.",
-                            "warning",
-                        )
-                        clear_resume()
-                        skip_final_wait = True
-                        completed = True
-                        break
-                    elif outcome in ("done", "skipped"):
-                        advance(row_idx, step_idx)
-                    elif outcome == "stop_next":
-                        advance(row_idx, step_idx)
-                        stopped = True
-                        break
-                    else:  # stop_resend — position already persisted
-                        stopped = True
-                        break
+                        worker_positions[self.id] = None
+                        persist()
+                    return "stopped"
+                if outcome == "stop_resend":
+                    return "stopped"  # position already persisted
+            worker_positions[self.id] = None
+            persist()
+            return "done"
 
-        if not stopped and not skip_final_wait:
-            # Final reply wait (also the entry point when resuming phase=final).
-            need_resend = bool(resume and resume.get("final_resend") and last_message)
-            final_retries = 0
+        async def final_wait(self, pos: dict[str, Any]) -> str:
+            """Resume entry: last row already submitted, wait for its
+            reply (success / wait-resend), then Cancel if successful."""
+            row_idx = int(pos["row"])
+            row_index = row_idx + 1
+            self.context.update({"row": row_index, "step": len(steps),
+                                 "a_submitted_row": row_index})
+            self.view.update({"row": row_index, "state": "working",
+                              "step_label": "Final reply wait"})
+            last_message = str(pos.get("last_message", ""))
+            need_resend = bool(pos.get("final_resend") and last_message)
+            retries = 0
             while reply_wait > 0 or need_resend:
-                if consume_pending_skip() is not None:
-                    add_log(
-                        "Bot: login already used — skipping last row, finishing.",
-                        "warning",
-                    )
-                    clear_resume()
-                    completed = True
-                    break
                 if stop_requested:
-                    if pending_waits or need_resend:
-                        set_resume_position(len(rows) - 1, len(steps) - 1, recorded=True,
-                                            phase="final", final_resend=True,
-                                            last_message=last_message, last_label=last_label)
-                    else:
-                        clear_resume()
-                        completed = True
-                    stopped = not completed
-                    break
+                    self.set_position(row_idx, len(steps) - 1, True,
+                                      phase="final", final_resend=need_resend,
+                                      last_message=last_message,
+                                      last_label=str(pos.get("last_label", "")))
+                    return "stopped"
                 if need_resend:
-                    outcome = await send_with_floodwait(last_message)
-                    if outcome == "skip_row":
-                        add_log(
-                            "Bot: login already used — skipping last row, finishing.",
-                            "warning",
-                        )
-                        clear_resume()
-                        completed = True
-                        break
+                    outcome = await self.send_with_floodwait(last_message, row_index)
                     if outcome == "stopped":
-                        set_resume_position(len(rows) - 1, len(steps) - 1, recorded=True,
-                                            phase="final", final_resend=True,
-                                            last_message=last_message, last_label=last_label)
-                        stopped = True
-                        break
+                        self.set_position(row_idx, len(steps) - 1, True,
+                                          phase="final", final_resend=True,
+                                          last_message=last_message,
+                                          last_label=str(pos.get("last_label", "")))
+                        return "stopped"
                     need_resend = False
                     if outcome == "sent":
-                        run_state["last_sent"] = last_message
-                        add_log(f"Last step ({last_label}) resent: {last_message[:300]}")
+                        self.view["last_sent"] = last_message
+                        add_log(f"[{self.label}] Last step resent: {last_message[:300]}")
                     if reply_wait <= 0:
                         break
-                add_log(f"Waiting {reply_wait:g} seconds for the last reply…")
-                run_context.update({"row": len(rows), "step": len(steps)})
-                if not await wait_window(reply_wait):
-                    if stop_requested:
-                        # Stopped during final wait, no wait instruction:
-                        # everything was sent — run is complete.
-                        clear_resume()
-                        completed = True
+                if not await self.wait_window(reply_wait, success_row=row_index):
                     break
-                if consume_pending_skip() is not None:
-                    add_log(
-                        "Bot: login already used — skipping last row, finishing.",
-                        "warning",
-                    )
-                    clear_resume()
-                    completed = True
+                if self.success_recorded(row_index) and not self.pending_waits:
                     break
-                pending = consume_pending_wait()
+                if self.consume_pending_skip(row_index) is not None:
+                    break
+                pending = self.consume_pending_wait()
                 if pending is None or not last_message:
-                    if stop_requested:
-                        set_resume_position(len(rows) - 1, len(steps) - 1, recorded=True,
-                                            phase="final", final_resend=bool(last_message),
-                                            last_message=last_message, last_label=last_label)
-                        stopped = True
                     break
-                final_retries += 1
-                if final_retries > WAIT_MAX_RETRIES:
-                    add_log("Bot asked to wait too many times — run finished.", "warning")
+                retries += 1
+                if retries > WAIT_MAX_RETRIES:
                     break
                 seconds, text = pending
-                await pause_countdown(seconds + 1, text)
+                await self.pause_countdown(seconds + 1, text)
                 if stop_requested:
-                    set_resume_position(len(rows) - 1, len(steps) - 1, recorded=True,
-                                        phase="final", final_resend=True,
-                                        last_message=last_message, last_label=last_label)
-                    stopped = True
-                    break
+                    self.set_position(row_idx, len(steps) - 1, True,
+                                      phase="final", final_resend=True,
+                                      last_message=last_message,
+                                      last_label=str(pos.get("last_label", "")))
+                    return "stopped"
                 need_resend = True
-            if not stopped:
-                completed = True
-                clear_resume()
+            worker_positions[self.id] = None
+            persist()
+            if not await self.send_pending_cancels(up_to_row=row_index):
+                self.set_position(row_idx, len(steps) - 1, True,
+                                  phase="final", final_resend=False,
+                                  last_message=last_message,
+                                  last_label=str(pos.get("last_label", "")))
+                return "stopped"
+            return "done"
 
-        if stopped and resume_state:
-            add_log(
-                f"⏸ Paused at row {run_state.get('resume_row')}, "
-                f"{run_state.get('resume_step_label') or 'next step'} — "
-                "press Resume to continue from here.",
-                "warning",
-            )
-        elif completed:
-            # Nothing is deleted yet — everything stays visible and
-            # downloadable until he refreshes the page (then the
-            # refresh-cleanup deletes the work data).
+        async def run(self) -> None:
+            self.tg = await get_client_for_account(self.account)
+            self.entity = await self.tg.get_entity(bot)
+            self.handler = self.on_reply
+            self.tg.add_event_handler(self.handler, events.NewMessage(from_users=self.entity))
+            self.view["state"] = "working"
+            sync_global_view()
+            try:
+                while not stop_requested:
+                    pos = worker_positions.get(self.id)
+                    if pos and pos.get("phase") == "final":
+                        if await self.final_wait(pos) == "stopped":
+                            break
+                        continue
+                    if pos:
+                        row_idx = int(pos["row"])
+                        start_step = int(pos.get("step", 0))
+                        if start_step >= len(steps):
+                            worker_positions[self.id] = None
+                            persist()
+                            continue
+                        outcome = await self.process_row(
+                            row_idx, start_step, bool(pos.get("recorded")),
+                            str(pos.get("last_message", "")),
+                            str(pos.get("last_label", "")))
+                        if outcome == "stopped":
+                            break
+                        continue
+                    # Free account: Cancel owed first, then next row.
+                    if not await self.send_pending_cancels():
+                        break
+                    if stop_requested:
+                        break
+                    if shared["reassign_rows"]:
+                        row_idx = shared["reassign_rows"].pop(0)
+                    elif shared["next_row"] < len(rows):
+                        row_idx = shared["next_row"]
+                        shared["next_row"] += 1
+                    else:
+                        break
+                    worker_positions[self.id] = {
+                        "row": row_idx, "step": 0, "phase": "steps",
+                        "recorded": False, "last_message": "",
+                        "last_label": "", "final_resend": False,
+                    }
+                    persist()
+                    outcome = await self.process_row(row_idx, 0, False, "", "")
+                    if outcome == "stopped":
+                        break
+                # Own Cancels still owed (e.g. success in final wait).
+                if not stop_requested:
+                    await self.send_pending_cancels()
+            finally:
+                self.view.update({
+                    "state": "paused" if stop_requested else "done",
+                    "wait_remaining": 0,
+                })
+                if worker_positions.get(self.id):
+                    pos = worker_positions[self.id]
+                    self.view["row"] = int(pos["row"]) + 1
+                sync_global_view()
+                if self.handler is not None and self.tg is not None:
+                    try:
+                        self.tg.remove_event_handler(self.handler)
+                    except Exception:
+                        pass
+
+    workers = [Worker(account) for account in accounts]
+    persist()
+    completed = False
+    try:
+        results_gather = await asyncio.gather(
+            *(w.run() for w in workers), return_exceptions=True)
+        for worker, result in zip(workers, results_gather):
+            if isinstance(result, Exception):
+                run_state["error"] = str(result)
+                add_log(f"[{worker.label}] Run problem: {result}", "error")
+                # Its row stays persisted for Resume.
+        all_done = (
+            shared["next_row"] >= len(rows)
+            and not shared["reassign_rows"]
+            and not any(worker_positions.values())
+            and not pending_cancel_rows
+        )
+        if all_done and not run_state["error"]:
+            completed = True
+            clear_resume()
             mark_work_finished()
             add_log("All rows finished. Refresh the page to delete the "
                     "work data — login and button texts will stay.")
+        else:
+            persist()
+            if stop_requested:
+                add_log("⏸ Paused — press Resume to continue every "
+                        "account from its exact spot.", "warning")
     except Exception as exc:
         run_state["error"] = str(exc)
         add_log(f"Run problem: {exc}", "error")
-        # Position was persisted before the current step, so Resume
-        # retries from there instead of restarting.
+        persist()
     finally:
-        if handler is not None and client is not None:
-            try:
-                client.remove_event_handler(handler)
-            except Exception:
-                pass
-        run_state.update(
-            {
-                "running": False,
-                "finished_at": now_text() if completed or run_state["error"] else None,
-                "current_row": None,
-                "current_step": None,
-                "current_step_label": "",
-                "paused": False,
-                "wait_remaining": 0,
-                "wait_total": 0,
-                "wait_message": "",
-                "stop_requested": False,
-            }
-        )
+        run_state.update({
+            "running": False,
+            "finished_at": now_text() if completed or run_state["error"] else None,
+            "current_row": None,
+            "current_step": None,
+            "current_step_label": "",
+            "paused": False,
+            "wait_remaining": 0,
+            "wait_total": 0,
+            "wait_message": "",
+            "stop_requested": False,
+        })
+        sync_global_view()
         sync_resume_status()
-        run_context.update({"row": None, "step": None})
-
+        run_context.update({"row": None, "step": None, "a_submitted_row": None})
+        run_contexts.clear()
 
 async def start_run(payload: dict[str, Any]) -> dict[str, Any]:
-    global run_task, stop_requested
+    global run_task, stop_requested, telegram_state
     if run_state["running"]:
         raise ApiError(status_code=400, detail="A run is already active.")
     bot = payload_str(payload, "bot").strip()
@@ -2077,45 +2512,81 @@ async def start_run(payload: dict[str, Any]) -> dict[str, Any]:
     reply_wait = payload.get("reply_wait", 5)
     if not isinstance(reply_wait, (int, float)) or isinstance(reply_wait, bool):
         reply_wait = 5
-    steps = normalize_steps(payload.get("steps"))
+    steps = fixed_workflow_steps(normalize_steps(payload.get("steps")))
     errors, _warnings = validate_workflow(bot, steps)
     if errors:
         raise ApiError(status_code=400, detail=" ".join(errors))
-    if not data_rows_for(has_header):
+    rows = data_rows_for(has_header)
+    if not rows:
         raise ApiError(status_code=400, detail="Upload an Excel/CSV file first.")
     if pending_login is not None:
         raise ApiError(status_code=400,
                        detail="Finish adding the account (or cancel) first.")
-    if not await refresh_telegram_state():
-        raise ApiError(status_code=400, detail="Not logged in to Telegram. Login first.")
-    config.update({"bot": bot, "steps": steps, "has_header": has_header})
-    save_config()
     # Resume exactly where Stop paused — unless the file changed since.
     resume = None
     if resume_state:
-        rows = data_rows_for(has_header)
-        valid = (
-            resume_state.get("dataset_key") == dataset_key()
-            and 0 <= int(resume_state.get("row", 0)) < len(rows)
-            and 0 <= int(resume_state.get("step", 0)) < len(steps)
-        )
-        if valid:
+        if resume_state.get("dataset_key") == dataset_key():
             resume = dict(resume_state)
         else:
             clear_resume()
-            add_log("Saved pause position no longer matches the file — starting from the beginning.", "warning")
+            pending_cancel_rows.clear()
+            add_log("Saved pause position no longer matches the file — "
+                    "starting from the beginning.", "warning")
+    # First 3 logged-in accounts in Switch-list order work in rotation
+    # (on Resume, the accounts that were working keep their rows).
+    if resume and resume.get("account_ids"):
+        candidates = [a for a in (find_account(i) for i in resume["account_ids"])
+                      if a and a.get("api_id") and a.get("api_hash")
+                      and not a.get("needs_login")]
+        if len(candidates) < ROTATION_ACCOUNTS:
+            for account in rotation_accounts():
+                if account not in candidates and len(candidates) < ROTATION_ACCOUNTS:
+                    candidates.append(account)
+    else:
+        candidates = rotation_accounts()
+    if not candidates:
+        raise ApiError(status_code=400, detail="Not logged in to Telegram. Login first.")
+    # Verify each rotation account is really authorized; drop any that
+    # are not (their saved row is handed to another account).
+    authorized_accounts: list[dict[str, Any]] = []
+    for account in candidates:
+        try:
+            tg = await get_client_for_account(account)
+            if await tg.is_user_authorized():
+                authorized_accounts.append(account)
+                if account.get("needs_login"):
+                    account["needs_login"] = False
+                    save_accounts()
+            else:
+                account["needs_login"] = True
+                save_accounts()
+                add_log(f"Account {account.get('name') or account.get('phone_masked')} "
+                        "needs login again — left out of the rotation.", "warning")
+        except Exception as exc:
+            add_log(f"Account {account.get('name') or account.get('phone_masked')} "
+                    f"could not connect ({exc}) — left out of the rotation.", "warning")
+    if not authorized_accounts:
+        raise ApiError(status_code=400, detail="Not logged in to Telegram. Login first.")
+    telegram_state = "authorized"
+    config.update({"bot": bot, "steps": steps, "has_header": has_header})
+    save_config()
     stop_requested = False
     clear_work_finished_flag()  # new work started — refresh must keep it
     run_task = asyncio.create_task(
-        run_workflow(bot, steps, has_header, max(0.0, min(float(reply_wait), 300)), resume=resume)
+        run_workflow(bot, steps, has_header,
+                     max(0.0, min(float(reply_wait), 300)),
+                     resume=resume,
+                     account_ids=[a["id"] for a in authorized_accounts])
     )
     if resume:
-        message = (f"Resuming from row {int(resume.get('row', 0)) + 1}, "
-                   f"{run_state.get('resume_step_label') or 'next step'}.")
+        message = "Resuming — every account continues from its exact spot."
+    elif len(authorized_accounts) < ROTATION_ACCOUNTS:
+        message = (f"Started with {len(authorized_accounts)} account(s). "
+                   f"Login {ROTATION_ACCOUNTS - len(authorized_accounts)} more "
+                   f"for the full {ROTATION_ACCOUNTS}-account rotation.")
     else:
-        message = "Started."
+        message = f"Started — {ROTATION_ACCOUNTS} accounts working in rotation."
     return {"ok": True, "message": message, "run": run_state}
-
 
 def stop_run() -> dict[str, Any]:
     global stop_requested
@@ -2353,6 +2824,13 @@ class Handler(BaseHTTPRequestHandler):
                     {"Content-Disposition": f'attachment; filename="{filename}"'},
                 )
                 clear_approved()  # downloaded — no longer kept on the server
+            elif self.command == "GET" and path == "/api/successful/download.xlsx":
+                body, content_type, filename = build_successful_xlsx()
+                self.send_bytes(
+                    200, body, content_type,
+                    {"Content-Disposition": f'attachment; filename="{filename}"'},
+                )
+                clear_successful_rows()  # downloaded — no longer kept on the server
             elif self.command == "POST" and path == "/api/approved/clear":
                 self.read_body(limit=1024 * 1024)
                 self.send_json(200, clear_approved_endpoint())
@@ -2373,6 +2851,7 @@ class Handler(BaseHTTPRequestHandler):
                 "/api/upload", "/api/run",
                 "/api/run/stop", "/api/dataset/delete",
                 "/api/approved/download.xlsx", "/api/approved/clear",
+                "/api/successful/download.xlsx",
                 "/api/work/cleanup",
             }:
                 raise ApiError(405, "Method not allowed here.")
