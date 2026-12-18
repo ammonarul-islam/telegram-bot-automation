@@ -1,0 +1,772 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Details Submit — Telegram Bot Automation</title>
+<style>
+  *{box-sizing:border-box}
+  body{font-family:system-ui,-apple-system,sans-serif;margin:0;background:#0f172a;color:#e2e8f0;overflow-x:hidden}
+  main{max-width:880px;width:100%;margin:0 auto;padding:24px 16px 48px}
+  h1{font-size:24px;margin:0 0 6px}
+  h2{font-size:18px;margin:0 0 12px}
+  .sub{color:#94a3b8;line-height:1.65;margin:0 0 20px}
+  .card{background:#1e293b;border:1px solid #334155;border-radius:14px;padding:16px;margin-bottom:14px;max-width:100%;min-width:0;overflow:hidden}
+  .card.live{border:2px solid #16a34a}
+  label{display:block;font-size:14px;color:#cbd5e1;margin:0 0 6px}
+  input[type=text],input[type=number],input[type=password],input[type=file]{width:100%;background:#0f172a;color:#e2e8f0;border:1px solid #475569;border-radius:10px;padding:11px 12px;font-size:16px}
+  button{border:0;border-radius:12px;padding:12px 16px;min-height:48px;font-size:15px;font-weight:600;cursor:pointer;background:#2563eb;color:#fff}
+  button:active{transform:scale(.98)}
+  button:disabled{opacity:.4;cursor:not-allowed;filter:grayscale(.35)}
+  .green{background:linear-gradient(180deg,#22c55e,#16a34a)}.ghost{background:#334155}.danger{background:linear-gradient(180deg,#dc2626,#b91c1c)}
+  .run-grid{display:grid;grid-template-columns:repeat(6,1fr);gap:10px}
+  .run-grid button{width:100%;height:100%;min-height:54px;padding:12px 6px;font-size:16px;font-weight:700;line-height:1.25;white-space:normal}
+  .run-grid .span3{grid-column:span 3}
+  .run-grid .span2{grid-column:span 2;font-size:15px}
+  .run-grid .span6{grid-column:span 6}
+  .run-grid .download{background:#334155;border:1px solid #475569}
+  .run-grid .clear{background:transparent;border:1px solid #475569;color:#cbd5e1}
+  .delete-file{background:transparent;border:1px solid #dc2626;color:#fca5a5;margin-top:10px}
+  .delete-file:active{background:rgba(220,38,38,.15)}
+  .row{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
+  .grid{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+  @media(max-width:640px){.grid{grid-template-columns:1fr}}
+  .toggle{display:flex;align-items:center;gap:10px;cursor:pointer;font-size:15px;color:#e2e8f0}
+  .toggle input{width:20px;height:20px;accent-color:#16a34a}
+  .hint{font-size:13px;color:#94a3b8;line-height:1.6;margin-top:6px}
+  .warn{color:#fbbf24}
+  pre{background:#020617;border:1px solid #334155;border-radius:12px;padding:14px;white-space:pre-wrap;word-break:break-word;overflow-wrap:anywhere;line-height:1.7;min-height:70px;max-height:420px;overflow:auto;max-width:100%}
+  #preview{max-width:100%;overflow-x:auto;-webkit-overflow-scrolling:touch}
+  table{border-collapse:collapse;width:max-content;min-width:100%;font-size:13px;margin-top:10px}
+  th,td{border:1px solid #475569;padding:7px 9px;text-align:left;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:180px}
+  th{background:#0f172a}
+  .status{font-size:15px;line-height:1.7}
+  .flow{display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin:10px 0}
+  .chip{background:#0f172a;border:1px solid #475569;border-radius:999px;padding:6px 12px;font-size:14px}
+  .chip.excel{border-color:#166534}
+  .arrow{color:#94a3b8}
+  .live-grid{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+  @media(max-width:640px){.live-grid{grid-template-columns:1fr}}
+  .live-box{background:#0f172a;border:1px solid #334155;border-radius:12px;padding:12px;min-height:74px}
+  .live-box .k{font-size:13px;color:#94a3b8;margin-bottom:4px}
+  .live-box .v{font-size:18px;font-weight:700;line-height:1.5;word-break:break-word}
+  .live-box .v.small{font-size:15px;font-weight:400}
+  .account-live{display:flex;flex-direction:column;gap:8px;margin:10px 0}
+  .account-row{background:#0f172a;border:1px solid #334155;border-radius:12px;padding:10px 12px;font-size:14px;line-height:1.55}
+  .account-row .who{font-weight:700}
+  .account-row .wait{color:#fbbf24;font-weight:700}
+  .bar{height:16px;background:#0f172a;border:1px solid #475569;border-radius:999px;overflow:hidden;margin:12px 0 6px}
+  .bar>div{height:100%;width:0%;background:#16a34a;transition:width .5s}
+  .dot{display:inline-block;width:11px;height:11px;border-radius:50%;background:#64748b;margin-right:8px;vertical-align:middle}
+  .dot.on{background:#4ade80;box-shadow:0 0 8px #4ade80}
+  .dot.paused{background:#fbbf24;box-shadow:0 0 8px #fbbf24}
+  .paused-banner{display:none;background:#451a03;border:2px solid #f59e0b;color:#fde68a;border-radius:12px;padding:14px;margin:0 0 12px;font-size:17px;font-weight:700;line-height:1.65}
+  .paused-banner.show{display:block}
+  .profile{padding:0}
+  .profile-banner{height:64px;background:linear-gradient(120deg,#2563eb,#16a34a)}
+  .profile-body{padding:0 16px 16px}
+  .profile-row{display:flex;gap:14px;align-items:flex-end;flex-wrap:wrap}
+  .avatar-wrap{width:84px;height:84px;border-radius:50%;margin-top:-42px;border:4px solid #1e293b;background:linear-gradient(135deg,#2563eb,#16a34a);display:flex;align-items:center;justify-content:center;overflow:hidden;flex:0 0 auto}
+  .avatar-wrap img{width:100%;height:100%;object-fit:cover;display:none}
+  .avatar-letter{font-size:36px;font-weight:800;color:#fff}
+  .profile-info{flex:1 1 180px;min-width:0;padding-top:8px}
+  .profile-name{font-size:23px;font-weight:800;line-height:1.25;word-break:break-word}
+  .profile-sub{color:#94a3b8;font-size:14px;margin-top:2px;word-break:break-word}
+  .logged-in{color:#4ade80;font-size:14px;font-weight:700;margin-top:4px}
+  .profile-banner{position:relative}
+  .switch-btn{position:absolute;top:10px;right:10px;background:rgba(15,23,42,.75);border:1px solid rgba(255,255,255,.45);color:#fff;padding:8px 14px;min-height:40px;border-radius:999px;font-size:14px}
+  .modal-bg{display:none;position:fixed;inset:0;background:rgba(2,6,23,.72);z-index:50;align-items:flex-start;justify-content:center;padding:24px 14px}
+  .modal-bg.show{display:flex}
+  .modal{background:#1e293b;border:1px solid #475569;border-radius:16px;width:100%;max-width:520px;max-height:86vh;overflow:auto;padding:16px}
+  .modal-head{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:12px}
+  .modal-head h2{margin:0}
+  .account-item{display:flex;gap:12px;align-items:center;width:100%;text-align:left;background:#0f172a;border:1px solid #334155;border-radius:14px;padding:12px;margin-bottom:10px;color:#e2e8f0}
+  .account-item.active{border-color:#16a34a}
+  .account-avatar{width:52px;height:52px;border-radius:50%;background:linear-gradient(135deg,#2563eb,#16a34a);display:flex;align-items:center;justify-content:center;font-size:22px;font-weight:800;color:#fff;flex:0 0 auto;overflow:hidden}
+  .account-avatar img{width:100%;height:100%;object-fit:cover}
+  .account-info{flex:1 1 auto;min-width:0}
+  .account-name{font-size:17px;font-weight:800;word-break:break-word}
+  .account-sub{color:#94a3b8;font-size:13px;word-break:break-word}
+  .active-badge{color:#4ade80;font-size:13px;font-weight:800;white-space:nowrap}
+  .account-logout{background:transparent;border:1px solid #dc2626;color:#fca5a5;padding:8px 10px;min-height:40px;font-size:13px;flex:0 0 auto}
+  .add-account{width:100%;margin-top:4px}
+</style>
+</head>
+<body>
+<main>
+  <h1>Details Submit</h1>
+
+  <div class="card profile" id="profileCard" style="display:none">
+    <div class="profile-banner">
+      <button class="switch-btn" id="switchBtn">⇄ Switch</button>
+    </div>
+    <div class="profile-body">
+      <div class="profile-row">
+        <div class="avatar-wrap">
+          <img id="profileAvatar" alt="">
+          <span class="avatar-letter" id="profileLetter">T</span>
+        </div>
+        <div class="profile-info">
+          <div class="profile-name" id="profileName">Telegram account</div>
+          <div class="profile-sub" id="profileSub"></div>
+          <div class="logged-in"><span class="dot on"></span>Logged in</div>
+        </div>
+        <button class="ghost" id="logoutProfile">Logout</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="card" id="loginCard" style="display:none">
+    <h2 id="loginHeading">1. Telegram Login</h2>
+    <p class="status" id="telegramStatus">Checking status…</p>
+    <div class="grid">
+      <div>
+        <label for="apiId">API ID</label>
+        <input type="number" id="apiId" placeholder="12345678">
+      </div>
+      <div>
+        <label for="apiHash">API hash</label>
+        <input type="password" id="apiHash" autocomplete="off" placeholder="API hash">
+        <p class="hint" id="apiHashHint"></p>
+      </div>
+    </div>
+    <div style="height:10px"></div>
+    <label for="phone">Phone number (with country code)</label>
+    <input type="text" id="phone" placeholder="+8801... or +33...">
+    <div style="height:10px"></div>
+    <div class="row">
+      <button id="sendCode">Send OTP</button>
+      <button class="ghost" id="cancelAdd" style="display:none">Cancel</button>
+      <button class="ghost" id="switchBtnLogin" style="display:none">⇄ Switch account</button>
+    </div>
+    <div style="height:14px"></div>
+    <div class="grid">
+      <div>
+        <label for="otp">OTP code</label>
+        <input type="text" id="otp" inputmode="numeric" autocomplete="one-time-code" placeholder="Code from Telegram">
+      </div>
+      <div>
+        <label for="twoFa">2FA password (if any)</label>
+        <input type="password" id="twoFa" autocomplete="off" placeholder="Only if 2FA is on">
+      </div>
+    </div>
+    <div style="height:10px"></div>
+    <button class="green" id="verify">Login</button>
+    <p class="hint">Login once — the session is saved in the backend. Never send your API hash, OTP or 2FA password in chat.</p>
+    <p class="hint" id="loginInfo"></p>
+  </div>
+
+  <div class="card">
+    <h2>2. Bot and Excel File</h2>
+    <label for="bot">Bot username</label>
+    <input type="text" id="bot" placeholder="@botname">
+    <div style="height:14px"></div>
+    <label for="file">Excel (.xlsx) / CSV file</label>
+    <input type="file" id="file" accept=".xlsx,.csv">
+    <div style="height:10px"></div>
+    <p class="hint" id="fileInfo">Upload a file to see all its columns.</p>
+    <div id="preview"></div>
+    <button class="delete-file" id="deleteFile" style="display:none">🗑 Delete file</button>
+  </div>
+
+  <div class="card">
+    <h2>3. Button Names</h2>
+    <p class="hint" style="margin:0 0 12px">Write the exact button names — they will be sent as messages.</p>
+    <label for="btn1">Button 1</label>
+    <input type="text" id="btn1" placeholder="Button 1 name">
+    <div style="height:10px"></div>
+    <label for="btn2">Button 2</label>
+    <input type="text" id="btn2" placeholder="Button 2 name">
+    <div style="height:10px"></div>
+    <label for="btn3">Button 3</label>
+    <input type="text" id="btn3" placeholder="Button 3 name">
+    <div style="height:14px"></div>
+    <label>Then from Excel, in this order</label>
+    <div class="flow">
+      <span class="chip">Button 1</span><span class="arrow">→</span>
+      <span class="chip">Button 2</span><span class="arrow">→</span>
+      <span class="chip">Button 3</span><span class="arrow">→</span>
+      <span class="chip excel">A column</span><span class="arrow">→</span>
+      <span class="chip excel">B column</span><span class="arrow">→</span>
+      <span class="chip excel">C column</span><span class="arrow">→</span>
+      <span class="chip excel">D column</span><span class="arrow">↺ Next row</span>
+    </div>
+    <div style="height:6px"></div>
+    <label for="wait">Wait after each message (seconds)</label>
+    <input type="number" id="wait" min="0" step="1" value="2">
+    <p class="hint" id="saveInfo">Button names auto-save in this browser.</p>
+  </div>
+
+  <div class="card">
+    <h2>4. Run</h2>
+    <div class="run-grid">
+      <button class="green span3" id="runBtn">▶ Start</button>
+      <button class="danger span3" id="stopBtn" disabled>■ Stop</button>
+      <button class="download span6" id="downloadApproved" disabled>⬇ Download Excel — 0 approved</button>
+    </div>
+    <p class="hint warn" id="runWarn"></p>
+    <p class="hint" id="runHint">One Telegram account only — the active account shown above. Switch account before Start to change it. Stop pauses — Start resumes from the exact spot. After work finishes, refresh the page to delete the work data — login and button texts stay.</p>
+  </div>
+
+  <div class="card live">
+    <h2><span class="dot" id="liveDot"></span>Live</h2>
+    <p class="status" id="liveStatus">Not started yet.</p>
+    <div class="paused-banner" id="pausedBanner"></div>
+    <p class="hint warn" id="rotationNote" style="display:none"></p>
+    <div class="account-live" id="accountLive"></div>
+    <div class="live-grid">
+      <div class="live-box"><div class="k">Current row</div><div class="v" id="liveRow">—</div></div>
+      <div class="live-box"><div class="k">Current step</div><div class="v" id="liveStep">—</div></div>
+      <div class="live-box"><div class="k">Last sent</div><div class="v small" id="liveSent">—</div></div>
+      <div class="live-box"><div class="k">Last bot reply</div><div class="v small" id="liveReply">—</div></div>
+    </div>
+    <div class="bar"><div id="liveBar"></div></div>
+    <p class="hint" id="liveProgress">Sent 0 messages.</p>
+    <label>Live log</label>
+    <pre id="log">Nothing yet.</pre>
+  </div>
+</main>
+
+<div class="modal-bg" id="switcherModal">
+  <div class="modal">
+    <div class="modal-head">
+      <h2>Switch account</h2>
+      <button class="ghost" id="closeSwitcher">Close</button>
+    </div>
+    <p class="hint warn" id="switcherWarn" style="display:none">A run is active — stop it first, then switch accounts.</p>
+    <div id="accountList"></div>
+    <button class="green add-account" id="addAccountBtn">＋ Add account</button>
+  </div>
+</div>
+
+<script>
+const $ = id => document.getElementById(id);
+const STORAGE_KEY = "telegram-bot-details-v1";
+const OLD_STORAGE_KEY = "telegram-bot-workflow-v2";
+const STEP_LABELS = ["Button 1","Button 2","Button 3","A column","B column","C column","D column"];
+let dataset = null;
+let accounts = [];
+let activeAccountId = null;
+let addMode = false;
+let reloginAccountId = null;
+let runActive = false;
+let lastLogId = 0;
+let logLines = [];
+
+/* On GitHub Pages the HTML comes from GitHub, but the backend runs
+   in Termux — so API calls go to 127.0.0.1:8000. When served by the
+   backend itself (127.0.0.1/localhost), relative paths are used. */
+const IS_PAGES = location.hostname.endsWith(".github.io")
+  || (location.protocol === "https:" && !["127.0.0.1","localhost"].includes(location.hostname));
+const API_BASE = IS_PAGES ? "http://127.0.0.1:8000" : "";
+const BACKEND_HINT = "Start the backend in Termux: cd ~/telegram-bot-automation && python3 backend/task.py — then refresh this page.";
+
+function esc(s){return String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));}
+function colLetter(i){ let n=i+1,out=""; while(n>0){ const r=(n-1)%26; out=String.fromCharCode(65+r)+out; n=Math.floor((n-1)/26); } return out; }
+function pushLog(text){
+  logLines.push(text);
+  $("log").textContent = logLines.slice(-300).join("\n");
+  $("log").scrollTop = $("log").scrollHeight;
+}
+
+async function api(path, options = {}){
+  const headers = Object.assign({}, options.headers || {});
+  if(options.json !== undefined){
+    headers["Content-Type"] = "application/json";
+    options.body = JSON.stringify(options.json);
+    delete options.json;
+  }
+  let res;
+  try{
+    res = await fetch(API_BASE + path, Object.assign({}, options, { headers }));
+  }catch(err){
+    throw new Error(IS_PAGES ? ("Cannot reach the backend. " + BACKEND_HINT) : "Cannot reach the backend — check that it is running in Termux.");
+  }
+  const data = await res.json().catch(() => ({}));
+  if(!res.ok) throw new Error(data.detail || ("Something went wrong (" + res.status + ")"));
+  return data;
+}
+
+/* ---------- fixed 7 steps: 3 buttons, then A, B, C, D ---------- */
+function buildSteps(){
+  const wait = Math.max(0, Number($("wait").value) || 0);
+  return [
+    { type:"button", text:$("btn1").value.trim(), wait },
+    { type:"button", text:$("btn2").value.trim(), wait },
+    { type:"button", text:$("btn3").value.trim(), wait },
+    { type:"excel", column:0, template:"{value}", wait },
+    { type:"excel", column:1, template:"{value}", wait },
+    { type:"excel", column:2, template:"{value}", wait },
+    { type:"excel", column:3, template:"{value}", wait }
+  ];
+}
+function applySteps(steps){
+  if(!Array.isArray(steps)) return;
+  const buttons = steps.filter(s => s && s.type === "button");
+  if(buttons[0]) $("btn1").value = buttons[0].text || "";
+  if(buttons[1]) $("btn2").value = buttons[1].text || "";
+  if(buttons[2]) $("btn3").value = buttons[2].text || "";
+  const w = steps.find(s => s && s.wait !== undefined);
+  if(w) $("wait").value = Number(w.wait) || 0;
+}
+
+/* ---------- auto-save (browser) ---------- */
+function saveSettings(){
+  try{
+    localStorage.setItem(STORAGE_KEY, JSON.stringify({
+      bot:$("bot").value, 
+      btn1:$("btn1").value, btn2:$("btn2").value, btn3:$("btn3").value,
+      wait:$("wait").value
+    }));
+    $("saveInfo").textContent = "Button names auto-saved in this browser.";
+  }catch(e){}
+}
+function loadSettings(){
+  try{
+    const data = JSON.parse(localStorage.getItem(STORAGE_KEY) || "null");
+    if(data){
+      if(typeof data.bot === "string") $("bot").value = data.bot;
+      $("btn1").value = data.btn1 || ""; $("btn2").value = data.btn2 || ""; $("btn3").value = data.btn3 || "";
+      if(data.wait !== undefined) $("wait").value = data.wait;
+      return true;
+    }
+  }catch(e){}
+  return false;
+}
+["bot","btn1","btn2","btn3","wait"].forEach(id => $(id).addEventListener("input", saveSettings));
+
+/* ---------- dataset preview ---------- */
+function showDataset(){
+  if(!dataset || !dataset.filename){
+    $("fileInfo").textContent = "Upload a file to see all its columns.";
+    $("preview").innerHTML = "";
+    $("file").value = "";
+    $("deleteFile").style.display = "none";
+    return;
+  }
+  $("deleteFile").style.display = "";
+  $("deleteFile").disabled = runActive;
+  $("fileInfo").textContent = `File: ${dataset.filename} — ${dataset.total_rows} data rows, uploaded: ${dataset.uploaded_at || ""}`;
+  const width = dataset.width || 0;
+  const th = Array.from({length:width},(_,i)=>{
+    const name = dataset.columns && dataset.columns[i] ? dataset.columns[i].name : "";
+    return `<th>${colLetter(i)} column${name ? " — " + esc(name) : ""}</th>`;
+  }).join("");
+  const body = (dataset.preview_rows || []).slice(0,3).map(r =>
+    "<tr>" + Array.from({length:width},(_,i)=>`<td>${esc(r[i] ?? "")}</td>`).join("") + "</tr>").join("");
+  $("preview").innerHTML = width ? `<table><tr>${th}</tr>${body}</table>` : "";
+}
+$("file").addEventListener("change", async e => {
+  const file = e.target.files[0];
+  if(!file) return;
+  const form = new FormData();
+  form.append("file", file);
+  form.append("has_header", "false");
+  try{
+    $("fileInfo").textContent = "Uploading file…";
+    const data = await api("/api/details/upload", { method:"POST", body:form });
+    dataset = data.dataset;
+    showDataset();
+    pushLog(`File uploaded: ${dataset.filename}, ${dataset.total_rows} data rows.`);
+  }catch(err){ $("fileInfo").textContent = err.message; }
+  e.target.value = "";
+});
+$("deleteFile").addEventListener("click", async () => {
+  if(!confirm("Delete the saved Excel file from the backend?")) return;
+  try{
+    const data = await api("/api/details/dataset/delete", { method:"POST", json:{} });
+    dataset = data.dataset;
+    $("file").value = "";
+    showDataset();
+    pushLog(data.message || "Excel file deleted from backend.");
+    refreshStatus();
+  }catch(err){ pushLog(err.message); }
+});
+
+/* ---------- config save ---------- */
+async function saveConfigToBackend(){
+  const data = await api("/api/details/config", { method:"POST", json:{
+    bot: $("bot").value.trim(),
+    steps: buildSteps(),
+    has_header: false
+  }});
+  if(data.config.api_hash_set) $("apiHashHint").textContent = "API hash is saved in the backend — only type a new one to change it.";
+  return data;
+}
+
+/* ---------- Telegram login ---------- */
+function telegramStateText(state, masked){
+  return {
+    authorized: "✅ Telegram logged in" + (masked ? " (" + masked + ")" : "") + " — no need to login again.",
+    awaiting_code: "📩 OTP sent — enter the code and login.",
+    awaiting_2fa: "🔐 2FA password needed — enter it and press Login again.",
+    disconnected: "Not logged in to Telegram.",
+    not_configured: "Not logged in — enter API ID, API hash and phone number.",
+    error: "Telegram problem — see the log below."
+  }[state] || state;
+}
+$("sendCode").addEventListener("click", async () => {
+  try{
+    $("loginInfo").textContent = "Sending OTP…";
+    const data = await api("/api/telegram/send-code", { method:"POST", json:{
+      api_id: $("apiId").value ? Number($("apiId").value) : null,
+      api_hash: $("apiHash").value.trim(),
+      phone: $("phone").value.trim(),
+      add_account: addMode,
+      account_id: reloginAccountId || ""
+    }});
+    $("apiHash").value = "";
+    $("loginInfo").textContent = data.message;
+    refreshStatus();
+  }catch(err){ $("loginInfo").textContent = err.message; }
+});
+$("verify").addEventListener("click", async () => {
+  try{
+    const data = await api("/api/telegram/verify", { method:"POST", json:{
+      code: $("otp").value.trim(),
+      password: $("twoFa").value
+    }});
+    $("otp").value = ""; $("twoFa").value = "";
+    $("loginInfo").textContent = data.message;
+    if(data.ok){ addMode = false; reloginAccountId = null; avatarKey = ""; }
+    refreshStatus();
+  }catch(err){ $("loginInfo").textContent = err.message; }
+});
+let avatarKey = "";
+function renderTelegram(t){
+  accounts = (t && t.accounts) || [];
+  activeAccountId = (t && t.active_account_id) || null;
+  const loggedIn = t && t.state === "authorized";
+  $("profileCard").style.display = loggedIn ? "" : "none";
+  $("loginCard").style.display = (!loggedIn || addMode) ? "" : "none";
+  $("cancelAdd").style.display = addMode ? "" : "none";
+  $("switchBtnLogin").style.display = (!loggedIn && accounts.length) ? "" : "none";
+  $("loginHeading").textContent = addMode ? "Add Telegram account"
+    : reloginAccountId ? "Login again"
+    : "1. Telegram Login";
+  $("switchBtn").disabled = runActive;
+  $("logoutProfile").disabled = runActive;
+  if($("switcherModal").classList.contains("show")) renderAccountList();
+  if(!loggedIn){ if(!addMode) avatarKey = ""; return; }
+  const account = t.account || {};
+  const name = t.name || account.name || "";
+  const username = t.username || account.username || "";
+  const masked = t.phone_masked || account.phone_masked || "";
+  $("profileName").textContent = name || masked || "Telegram account";
+  $("profileSub").textContent = [username ? "@" + username : "", name ? masked : ""].filter(Boolean).join("  •  ");
+  $("profileLetter").textContent = (name || username || "T").trim().charAt(0).toUpperCase() || "T";
+  const key = (activeAccountId || "") + "|" + name + "|" + username + "|" + masked;
+  if(key !== avatarKey){
+    avatarKey = key;
+    const img = $("profileAvatar");
+    img.style.display = "none";
+    $("profileLetter").style.display = "";
+    img.onload = () => { img.style.display = "block"; $("profileLetter").style.display = "none"; };
+    img.onerror = () => { img.style.display = "none"; $("profileLetter").style.display = ""; };
+    img.src = API_BASE + "/api/telegram/avatar?v=" + encodeURIComponent(key);
+  }
+}
+let accountListKey = "";
+function renderAccountList(){
+  const key = JSON.stringify(accounts) + "|" + runActive;
+  if(key === accountListKey && $("accountList").innerHTML) return;
+  accountListKey = key;
+  $("switcherWarn").style.display = runActive ? "" : "none";
+  $("switcherWarn").textContent = "A run is active — stop it first, then switch accounts.";
+  $("addAccountBtn").disabled = runActive;
+  $("accountList").innerHTML = accounts.map(a => {
+    const name = a.name || a.phone_masked || "Telegram account";
+    const sub = [a.username ? "@" + a.username : "", a.name ? a.phone_masked : "",
+                 a.needs_login ? "needs login" : ""].filter(Boolean).join("  •  ");
+    const letter = esc((a.name || a.username || "T").trim().charAt(0).toUpperCase() || "T");
+    return `<div class="account-item ${a.active ? "active" : ""}">
+      <div class="account-avatar">${letter}</div>
+      <div class="account-info">
+        <div class="account-name">${esc(name)}</div>
+        <div class="account-sub">${esc(sub)}</div>
+      </div>
+      ${a.active ? '<span class="active-badge">✓ Active</span>'
+                 : `<button class="ghost" data-switch="${esc(a.id)}" ${runActive ? "disabled" : ""}>Switch</button>`}
+      <button class="account-logout" data-logout="${esc(a.id)}" ${runActive ? "disabled" : ""}>Logout</button>
+    </div>`;
+  }).join("") || '<p class="hint">No accounts yet.</p>';
+  document.querySelectorAll("[data-switch]").forEach(btn =>
+    btn.addEventListener("click", () => switchToAccount(btn.dataset.switch)));
+  document.querySelectorAll("[data-logout]").forEach(btn =>
+    btn.addEventListener("click", () => logoutAccount(btn.dataset.logout)));
+}
+function openSwitcher(){ accountListKey = ""; renderAccountList(); $("switcherModal").classList.add("show"); }
+function closeSwitcher(){ $("switcherModal").classList.remove("show"); }
+$("switchBtn").addEventListener("click", openSwitcher);
+$("switchBtnLogin").addEventListener("click", openSwitcher);
+$("closeSwitcher").addEventListener("click", closeSwitcher);
+$("switcherModal").addEventListener("click", e => {
+  if(e.target === $("switcherModal")) closeSwitcher();
+});
+async function switchToAccount(id){
+  try{
+    const data = await api("/api/accounts/switch", { method:"POST", json:{ id } });
+    closeSwitcher();
+    avatarKey = "";
+    if(data.needs_login){
+      addMode = false;
+      reloginAccountId = id;
+      const a = accounts.find(x => x.id === id);
+      if(a && a.api_id) $("apiId").value = a.api_id;
+      $("phone").value = "";
+      $("loginInfo").textContent = data.message;
+    }else{
+      reloginAccountId = null;
+      pushLog(data.message || "Account switched.");
+    }
+    refreshStatus();
+  }catch(err){ pushLog(err.message); alert(err.message); }
+}
+async function logoutAccount(id){
+  const a = accounts.find(x => x.id === id);
+  const label = a ? (a.name || a.phone_masked || "this account") : "this account";
+  if(!confirm("Logout and remove " + label + "?")) return;
+  try{
+    const data = await api("/api/accounts/logout", { method:"POST", json:{ id } });
+    avatarKey = "";
+    if(reloginAccountId === id) reloginAccountId = null;
+    pushLog(data.message || "Logged out.");
+    refreshStatus();
+    setTimeout(renderAccountList, 300);
+  }catch(err){ pushLog(err.message); alert(err.message); }
+}
+$("addAccountBtn").addEventListener("click", () => {
+  closeSwitcher();
+  addMode = true;
+  reloginAccountId = null;
+  $("phone").value = ""; $("otp").value = ""; $("twoFa").value = "";
+  $("loginInfo").textContent = "";
+  $("loginCard").style.display = "";
+  $("cancelAdd").style.display = "";
+  $("loginHeading").textContent = "Add Telegram account";
+  $("loginCard").scrollIntoView({ behavior:"smooth" });
+});
+$("cancelAdd").addEventListener("click", async () => {
+  addMode = false;
+  reloginAccountId = null;
+  try{ await api("/api/accounts/add/cancel", { method:"POST", json:{} }); }catch(e){}
+  refreshStatus();
+});
+async function doLogout(){
+  if(activeAccountId){ logoutAccount(activeAccountId); return; }
+  try{
+    const data = await api("/api/telegram/logout", { method:"POST", json:{ clear_credentials:false } });
+    $("loginInfo").textContent = data.message;
+    avatarKey = "";
+    refreshStatus();
+  }catch(err){ $("loginInfo").textContent = err.message; pushLog(err.message); }
+}
+$("logoutProfile").addEventListener("click", doLogout);
+
+/* ---------- run / stop ---------- */
+function validateBeforeRun(){
+  const problems = [];
+  if(!$("bot").value.trim()) problems.push("Bot username is empty.");
+  if(!$("btn1").value.trim()) problems.push("Button 1 name is empty.");
+  if(!$("btn2").value.trim()) problems.push("Button 2 name is empty.");
+  if(!$("btn3").value.trim()) problems.push("Button 3 name is empty.");
+  if(!dataset || !dataset.filename || !dataset.total_rows) problems.push("Upload an Excel/CSV file first.");
+  return problems;
+}
+$("runBtn").addEventListener("click", async () => {
+  const problems = validateBeforeRun();
+  if(problems.length){
+    $("runWarn").textContent = "⚠ " + problems.join(" ");
+    pushLog("Could not start: " + problems.join(" "));
+    return;
+  }
+  $("runWarn").textContent = "";
+  try{
+    saveSettings();
+    await saveConfigToBackend();
+    $("apiHash").value = "";
+    const data = await api("/api/details/run", { method:"POST", json:{
+      bot: $("bot").value.trim(), steps: buildSteps(), has_header: false, reply_wait: 5
+    }});
+    pushLog(data.message);
+    refreshStatus(); pollLogs();
+  }catch(err){ $("runWarn").textContent = "⚠ " + err.message; pushLog(err.message); }
+});
+$("stopBtn").addEventListener("click", async () => {
+  try{ pushLog((await api("/api/details/run/stop", { method:"POST", json:{} })).message); }
+  catch(err){ pushLog(err.message); }
+});
+async function downloadExcel(path, fallbackName, emptyMsg, doneMsg){
+  try{
+    const res = await fetch(API_BASE + path);
+    if(!res.ok){
+      let msg = emptyMsg;
+      try{ const data = await res.json(); if(data.detail) msg = data.detail; }catch(e){}
+      throw new Error(msg);
+    }
+    const blob = await res.blob();
+    let filename = fallbackName;
+    const disposition = res.headers.get("Content-Disposition") || "";
+    const match = disposition.match(/filename="?([^";]+)"?/);
+    if(match) filename = match[1];
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = filename;
+    a.click();
+    URL.revokeObjectURL(a.href);
+    pushLog(doneMsg);
+    refreshStatus();
+  }catch(err){ $("runWarn").textContent = "⚠ " + err.message; pushLog(err.message); }
+}
+$("downloadApproved").addEventListener("click", () =>
+  downloadExcel("/api/details/approved/download.xlsx", "approved.xlsx",
+    "No approved usernames yet.", "Approved usernames downloaded — list cleared."));
+
+/* ---------- live status polling ---------- */
+function renderLive(s){
+  const run = s.run || {};
+  const running = !!run.running;
+  const other = s.other_run || {};
+  runActive = running || !!other.running;
+  $("deleteFile").disabled = running || !(dataset && dataset.filename);
+  $("switchBtn").disabled = running;
+  $("logoutProfile").disabled = running;
+  if($("switcherModal").classList.contains("show")) renderAccountList();
+  const paused = running && !!run.paused;
+  const userPaused = !running && !!run.user_paused;
+  $("liveDot").className = "dot" + (paused || userPaused ? " paused" : running ? " on" : "");
+  const banner = $("pausedBanner");
+  if(paused){
+    banner.textContent = `⏳ Bot asked to wait — paused for ${run.wait_remaining ?? 0} more seconds, then it will resume from where it stopped.`;
+    banner.className = "paused-banner show";
+  }else{
+    banner.textContent = "";
+    banner.className = "paused-banner";
+  }
+  $("runBtn").disabled = running || !!other.running || !!other.can_resume;
+  if(!running && (other.running || other.can_resume)){
+    $("runWarn").textContent = "⚠ The " + (other.label || "other website") +
+      (other.running ? " is running" : " is paused mid-work") +
+      " — finish it first. Only one run at a time.";
+  }
+  $("runBtn").textContent = running ? "▶ Running…" : userPaused ? "▶ Resume" : "▶ Start";
+  $("stopBtn").disabled = !running || !!run.stop_requested;
+  $("stopBtn").textContent = running && run.stop_requested ? "■ Pausing…" : "■ Stop";
+  const totalRows = run.total_rows || (dataset ? dataset.total_rows : 0) || 0;
+  const totalMessages = run.total_messages || (totalRows ? totalRows * 7 : 0);
+  const sent = run.sent || 0;
+  if(paused){
+    $("liveStatus").textContent = `⏳ Waiting — ${run.wait_remaining ?? 0} more seconds…`;
+  }else if(running && run.stop_requested){
+    $("liveStatus").textContent = "⏸ Pausing…";
+  }else if(running){
+    $("liveStatus").textContent = "▶ Running…";
+  }else if(userPaused){
+    $("liveStatus").textContent = `⏸ Paused at row ${run.resume_row ?? "?"}, ${run.resume_step_label || "next step"} — press Resume to continue from here.`;
+  }else if(run.finished_at){
+    $("liveStatus").textContent = `Finished (${run.finished_at}).` + (run.error ? " Problem: " + run.error : "");
+  }else{
+    $("liveStatus").textContent = "Not started yet.";
+  }
+  $("liveRow").textContent = totalRows
+    ? `${run.current_row || (userPaused ? run.resume_row : null) || (running ? "…" : "—")} / ${totalRows}`
+    : "—";
+  const stepLabel = run.current_step_label
+    || (run.current_step ? STEP_LABELS[run.current_step - 1] || (run.current_step + " step") : "");
+  $("liveStep").textContent = running && stepLabel ? stepLabel
+    : userPaused ? (run.resume_step_label || "—")
+    : (running ? "Starting…" : "—");
+  $("liveSent").textContent = run.last_sent || "—";
+  $("liveReply").textContent = run.last_reply
+    ? run.last_reply + (run.last_reply_time ? `  (${run.last_reply_time})` : "")
+    : "—";
+  const note = run.rotation_note || "";
+  $("rotationNote").style.display = note ? "" : "none";
+  $("rotationNote").textContent = note;
+  const runAccounts = Array.isArray(run.accounts) ? run.accounts : [];
+  $("accountLive").innerHTML = runAccounts.map(a => {
+    const who = a.name || (a.username ? "@" + a.username : "") || a.phone_masked || "Account";
+    const where = a.row ? `Row ${a.row}${a.step_label ? " · " + a.step_label : ""}` : "—";
+    const state = a.state === "waiting"
+      ? `<span class="wait">⏳ Waiting ${a.wait_remaining ?? 0}s</span>`
+      : a.state === "working" ? "▶ Working"
+      : a.state === "paused" ? "⏸ Paused"
+      : a.state === "done" ? "✓ Done" : esc(a.state || "");
+    return `<div class="account-row"><span class="who">${esc(who)}</span> — ${esc(where)} · ${state}</div>`;
+  }).join("");
+  const pct = totalMessages ? Math.min(100, Math.round(sent * 100 / totalMessages)) : 0;
+  $("liveBar").style.width = pct + "%";
+  const approvedCount = s.approved_count || 0;
+  $("downloadApproved").disabled = !approvedCount;
+  $("downloadApproved").textContent =
+    `⬇ Download Excel — ${approvedCount} approved`;
+  $("liveProgress").textContent = totalMessages
+    ? `Sent ${sent} / ${totalMessages} messages (${pct}%). Approved: ${approvedCount}.`
+    : `Sent ${sent} messages. Approved: ${approvedCount}.`;
+}
+async function refreshStatus(){
+  try{
+    const s = await api("/api/details/status");
+    if(s.telegram){
+      $("telegramStatus").textContent = telegramStateText(s.telegram.state, s.telegram.phone_masked)
+        + (s.telegram.error ? " (" + s.telegram.error + ")" : "");
+      renderTelegram(s.telegram);
+    }
+    if(s.dataset) { dataset = s.dataset; showDataset(); }
+    renderLive(s);
+  }catch(err){
+    if($("profileCard").style.display === "none") $("loginCard").style.display = "";
+    if(IS_PAGES) $("telegramStatus").textContent = "⚠ " + BACKEND_HINT;
+    /* backend off — will retry silently */
+  }
+}
+async function pollLogs(){
+  try{
+    const data = await api("/api/details/logs?since=" + lastLogId);
+    for(const entry of data.logs){
+      lastLogId = Math.max(lastLogId, entry.id);
+      pushLog(`[${entry.time}] ${entry.message}`);
+    }
+  }catch(err){}
+}
+let workCleanedOnLoad = false;
+async function cleanupWorkOnLoad(){
+  // Refresh AFTER work finishes deletes the work data (Excel file,
+  // approved usernames, log). Login and button texts stay. Refresh
+  // during a run or while paused mid-work deletes nothing.
+  if(workCleanedOnLoad) return;
+  workCleanedOnLoad = true;
+  try{
+    const s = await api("/api/details/status");
+    const run = s.run || {};
+    if(run.running || run.can_resume || run.user_paused) return;
+    if(!s.work_finished && !run.finished_at) return;
+    await api("/api/details/work/cleanup", { method:"POST", json:{} });
+  }catch(err){ /* old backend / offline — nothing to clean */ }
+}
+async function init(){
+  const hadLocal = loadSettings();
+  await cleanupWorkOnLoad();
+  await refreshStatus();
+  try{
+    const cfg = await api("/api/details/config");
+    if(cfg.api_id) $("apiId").value = cfg.api_id;
+    if(cfg.phone) $("phone").value = cfg.phone;
+    if(cfg.api_hash_set) $("apiHashHint").textContent = "API hash is saved in the backend — only type a new one to change it.";
+    if(!hadLocal && Array.isArray(cfg.steps) && cfg.steps.length){
+      applySteps(cfg.steps);
+      if(cfg.bot) $("bot").value = cfg.bot;
+      saveSettings();
+    }
+    const ds = await api("/api/details/dataset");
+    dataset = ds.dataset;
+    showDataset();
+  }catch(err){ pushLog(err.message); }
+  pollLogs();
+}
+init();
+setInterval(refreshStatus, 1000);
+setInterval(pollLogs, 1000);
+</script>
+</body>
+</html>

@@ -632,7 +632,8 @@ $("downloadSuccessful").addEventListener("click", () =>
 function renderLive(s){
   const run = s.run || {};
   const running = !!run.running;
-  runActive = running;
+  const other = s.other_run || {};
+  runActive = running || !!other.running;
   $("deleteFile").disabled = running || !(dataset && dataset.filename);
   $("switchBtn").disabled = running;
   $("logoutProfile").disabled = running;
@@ -648,7 +649,12 @@ function renderLive(s){
     banner.textContent = "";
     banner.className = "paused-banner";
   }
-  $("runBtn").disabled = running;
+  $("runBtn").disabled = running || !!other.running || !!other.can_resume;
+  if(!running && (other.running || other.can_resume)){
+    $("runWarn").textContent = "⚠ The " + (other.label || "other website") +
+      (other.running ? " is running" : " is paused mid-work") +
+      " — finish it first. Only one run at a time.";
+  }
   $("runBtn").textContent = running ? "▶ Running…" : userPaused ? "▶ Resume" : "▶ Start";
   $("stopBtn").disabled = !running || !!run.stop_requested;
   $("stopBtn").textContent = running && run.stop_requested ? "■ Pausing…" : "■ Stop";

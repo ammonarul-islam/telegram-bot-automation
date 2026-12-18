@@ -9,6 +9,7 @@
 - এক সারির কাজ শেষ হলে আবার ১ নম্বর বাটন থেকে পরের সারির জন্য একই ক্রম চলতেই থাকবে, সব সারি শেষ না হওয়া পর্যন্ত।
 - **সব login করা account rotation-এ কাজ করবে:** যতগুলো Telegram account login থাকবে (সর্বোচ্চ ১০টা), সবগুলোই (Switch list-এর ক্রমে) একসঙ্গে আলাদা আলাদা সারি নিয়ে কাজ করবে। বট কোনো account-কে wait করতে বললে (যেমন ১৮ সেকেন্ড) ওই account countdown নিয়ে থামবে, বাকি accountগুলো কাজ চালিয়ে যাবে; wait শেষ হলে ওই account ঠিক যেখানে থেমেছিল সেখান থেকেই আবার শুরু করবে। মাত্র ১টা account login থাকলে ওইটা দিয়েই চলবে, Live panel-এ note দেখাবে। Live panel-এ প্রতিটা account-এর চলতি সারি, ধাপ আর wait countdown দেখা যাবে।
 - **Smart recovery:** বট সবসময় একই text দেয় না। সিরিয়ালের বাইরে অচেনা/abnormal reply এলে (বা A পাঠানোর পর কোনো reply-ই না এলে) ওয়েবসাইট নিজে সিদ্ধান্ত নিয়ে বটে **/start** পাঠিয়ে ওই সারি আবার ১ নম্বর বাটন থেকে নতুন করে শুরু করবে — এক সারিতে সর্বোচ্চ ২ বার। তাতেও ঠিক না হলে ওই সারি বাদ যাবে (save হবে না), log-এ কারণ লেখা থাকবে, পরের সারি চলবে।
+- **আলাদা Details Submit ওয়েবসাইট:** https://ammonarul-islam.github.io/telegram-bot-automation/details/ — আগের মতো **১ নম্বর বাটন → ২ নম্বর বাটন → ৩ নম্বর বাটন → A → B → C → D** কলামের details একে একে submit হবে, প্রতি সারিতে একই ক্রম। এটা **মাত্র একটা Telegram account** দিয়ে কাজ করবে — profile-এ যেই account active/selected থাকবে, শুধু ওইটাই; Start-এর আগে Switch করে account বদলানো যাবে। Login আবার করতে হবে না, একই login দুই ওয়েবসাইটেই চলবে। তবে Excel file, button-এর নাম, pause/resume, log আর approved list দুই ওয়েবসাইটের আলাদা — একটায় upload/run/refresh-cleanup করলে অন্যটার কিছু মুছবে না। একসঙ্গে দুই ওয়েবসাইটে run চলবে না: একটা চললে বা pause থাকলে অন্যটা Start হবে না। Details ওয়েবসাইটে Cancel/successful-rows/smart-recovery নেই; bot wait বললে pause করে একই ধাপ আবার পাঠাবে, “login already used” এলে ওই সারি বাদ দিয়ে পরের সারি শুরু হবে।
 - ওয়েবসাইটে **লাইভ** দেখা যাবে: চলতি সারি, চলতি ধাপ, সবশেষে কী পাঠানো হলো, বটের রিপ্লাই আর progress।
 - প্রথমবার একটা Telegram অ্যাকাউন্ট লগইন করলেই হবে, session backend-এ সেভ থাকবে — পরে আর লগইন লাগবে না। লগআউট করে অ্যাকাউন্ট বদলানোও যাবে।
 6. কাজ শেষে **Download successful rows Excel** চেপে সফল সারিগুলো (সব কলামসহ) আর **Download Excel** চেপে approved username-গুলো download করো। তারপর পেজ refresh করলেই কাজের সব data (Excel file-সহ) মুছে যাবে — পরের কাজের জন্য Excel আবার upload করতে হবে। Login আর button-এর নাম থেকে যাবে।
@@ -16,7 +17,8 @@
 ## ফোল্ডার
 
 ```
-frontend/index.html        ওয়েবসাইটের পেজ (একটাই ফাইল)
+frontend/index.html        A-কলাম ওয়েবসাইটের পেজ (একটাই ফাইল)
+details/index.html         আলাদা Details Submit ওয়েবসাইটের পেজ (A, B, C, D)
 backend/task.py             backend (Python stdlib + Telethon)
 backend/requirements.txt   Python প্যাকেজের তালিকা
 backend/run.sh             backend চালানোর স্ক্রিপ্ট
