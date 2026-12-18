@@ -200,7 +200,7 @@
     <div class="run-grid">
       <button class="green span3" id="runBtn">▶ Start</button>
       <button class="danger span3" id="stopBtn" disabled>■ Stop</button>
-      <button class="download span6" id="downloadSuccessful" disabled>⬇ Download successful rows Excel — 0</button>
+      <button class="download span6" id="downloadSuccessful" disabled>⬇ Download successful rows Excel — 0 successful</button>
       <button class="download span6" id="downloadApproved" disabled>⬇ Download Excel — 0 approved</button>
     </div>
     <p class="hint warn" id="runWarn"></p>
@@ -703,7 +703,7 @@ function renderLive(s){
   const successfulCount = s.successful_count || 0;
   $("downloadSuccessful").disabled = !successfulCount;
   $("downloadSuccessful").textContent =
-    `⬇ Download successful rows Excel — ${successfulCount}`;
+    `⬇ Download successful rows Excel — ${successfulCount} successful`;
   $("liveProgress").textContent = totalMessages
     ? `Sent ${sent} / ${totalMessages} messages (${pct}%). Successful rows: ${successfulCount}. Approved: ${approvedCount}.`
     : `Sent ${sent} messages. Successful rows: ${successfulCount}. Approved: ${approvedCount}.`;

@@ -266,19 +266,22 @@ def parse_approved_reply(text: str) -> dict[str, str] | None:
 
 
 # Bot reply meaning the row just submitted is SUCCESSFUL (Muhammad,
-# 2026-12-18): after column A is sent, the bot asks for the next
-# Twit(X) login. Only replies arriving after A was submitted for the
-# current row count — see record_successful_row.
+# corrected 2026-12-18): after column A details are pasted, the bot
+# asks for the account password. The earlier "✍️ Enter the Twit(X)
+# acc login..." prompt is the bot ASKING for the login — it is NOT
+# success and must never save a row or trigger Cancel. The invalid
+# reply is "❌ This login is already used. Please choose another."
+# (SKIP_ROW_PHRASES above). Only replies arriving after A was
+# submitted for the current row count — see record_successful_row.
 SUCCESS_ROW_PHRASES = (
-    "enter the twit x acc login",
-    "enter the twitter acc login",
-    "enter the twit acc login",
+    "now enter the acc password",
+    "enter the acc password",
 )
 
 
 def is_success_row_reply(text: str) -> bool:
-    """True for "✍️ Enter the Twit(X) acc login (username, email or
-    phone):" — case-insensitive; emoji/punctuation/spacing ignored."""
+    """True for "✍️ Now enter the acc password:" — case-insensitive;
+    emoji/punctuation/spacing ignored. False for the login prompt."""
     if not text:
         return False
     normalized = re.sub(r"[^a-z0-9]+", " ", text.lower()).strip()
@@ -299,6 +302,9 @@ successful_rows: list[dict[str, Any]] = []
 # (Muhammad, 2026-12-18). Memory only; survives Stop/Resume within
 # this backend so Cancel is sent exactly once per successful row.
 pending_cancel_rows: list[dict[str, Any]] = []
+# Rows already owed/sent a Cancel for the invalid reply (memory only),
+# so a duplicate "already used" never sends Cancel twice.
+invalid_cancel_keys: set[str] = set()
 
 telegram_state = "not_configured" if not config.get("api_id") else "disconnected"
 telegram_error = ""
@@ -718,6 +724,35 @@ def record_successful_row(text: str, account_id: str | None = None) -> dict[str,
             {"row": row_number, "sent": False, "account_id": account_id})
     add_log(f"✅ Successful row {row_number} saved: {entry['a_value']}")
     return entry
+
+
+def queue_invalid_cancel(text: str, account_id: str | None = None) -> bool:
+    """Queue exactly one "❌ Cancel" for an invalid row (Muhammad,
+    2026-12-18): "❌ This login is already used..." after column A was
+    pasted means the row is invalid — NOT saved/counted — but Cancel
+    is still sent once, then the next row starts from Button 1.
+    Duplicate invalid replies never queue a second Cancel."""
+    if not is_skip_row_reply(text):
+        return False
+    context = run_contexts.get(account_id or "", run_context)
+    row_number = context.get("row")
+    if not isinstance(row_number, int) or row_number < 1:
+        return False
+    if context.get("a_submitted_row") != row_number:
+        return False  # invalid before A pasted: plain skip, no Cancel
+    if any(entry.get("row") == row_number for entry in successful_rows):
+        return False  # already successful; its Cancel is handled there
+    key = f"{dataset_key()}|row:{row_number}"
+    if key in invalid_cancel_keys:
+        return False
+    invalid_cancel_keys.add(key)
+    if not any(c.get("row") == row_number for c in pending_cancel_rows):
+        pending_cancel_rows.append(
+            {"row": row_number, "sent": False,
+             "account_id": account_id, "reason": "invalid"})
+    add_log(f"❌ Row {row_number} invalid (login already used) — "
+            "not saved; Cancel will be sent.")
+    return True
 
 
 def build_successful_xlsx() -> tuple[bytes, str, str]:
@@ -1662,6 +1697,7 @@ def upload(name: str, raw: bytes, has_header: bool = False) -> dict[str, Any]:
     write_json(DATASET_FILE, dataset, private=True)
     clear_successful_rows()  # new file = new work; old successes belong to the old file
     pending_cancel_rows.clear()
+    invalid_cancel_keys.clear()
     clear_work_finished_flag()  # new file = new work; refresh keeps it
     config["has_header"] = has_header
     save_config()
@@ -1693,6 +1729,7 @@ def delete_dataset() -> dict[str, Any]:
         write_json(DATASET_FILE, {}, private=True)
     clear_successful_rows()
     pending_cancel_rows.clear()
+    invalid_cancel_keys.clear()
     clear_resume()
     run_state.update({"sent": 0, "total_rows": 0, "total_messages": 0,
                       "current_row": None, "current_step": None,
@@ -1750,6 +1787,7 @@ def cleanup_work_data() -> dict[str, Any]:
     approved.clear()
     successful_rows.clear()
     pending_cancel_rows.clear()
+    invalid_cancel_keys.clear()
     results.clear()
     _remove_legacy_work_files()
     clear_work_finished_flag()
@@ -1794,8 +1832,10 @@ async def run_workflow(bot: str, steps: list[dict[str, Any]], has_header: bool,
     handed out dynamically to whichever account is free, so no row is
     processed twice or lost. Stop pauses every account at its exact
     row/step (persisted); Resume continues each one from there.
-    Success ("Enter the Twit(X) acc login" after A) saves the full
-    row once and sends "❌ Cancel" once, from the same account."""
+    Success ("Now enter the acc password" after A) saves the full
+    row once and sends "❌ Cancel" once, from the same account.
+    Invalid ("This login is already used" after A) saves nothing but
+    still sends "❌ Cancel" once, then the next row starts."""
     global stop_requested
     rows = data_rows_for(has_header)
     resuming = bool(resume)
@@ -1844,7 +1884,11 @@ async def run_workflow(bot: str, steps: list[dict[str, Any]], has_header: bool,
                     pending_cancel_rows.append({
                         "row": entry.get("row"), "sent": bool(entry.get("sent")),
                         "account_id": entry.get("account_id"),
+                        "reason": entry.get("reason", "successful"),
                     })
+                    if entry.get("reason") == "invalid":
+                        invalid_cancel_keys.add(
+                            f"{dataset_key()}|row:{entry.get('row')}")
         else:
             # Legacy single-account pause position -> first account.
             row_idx = int(resume.get("row", 0) or 0)
@@ -1937,7 +1981,8 @@ async def run_workflow(bot: str, steps: list[dict[str, Any]], has_header: bool,
             "workers": {aid: pos for aid, pos in worker_positions.items() if pos},
             "pending_cancels": [
                 {"row": c.get("row"), "sent": bool(c.get("sent")),
-                 "account_id": c.get("account_id")}
+                 "account_id": c.get("account_id"),
+                 "reason": c.get("reason", "successful")}
                 for c in pending_cancel_rows
             ],
         })
@@ -1998,6 +2043,8 @@ async def run_workflow(bot: str, steps: list[dict[str, Any]], has_header: bool,
                 message_id=getattr(_msg, "id", None) or getattr(event, "id", None))
             if record_successful_row(text, account_id=self.id):
                 persist()  # Cancel owed survives a crash/restart
+            if queue_invalid_cancel(text, account_id=self.id):
+                persist()  # invalid-row Cancel owed survives restart
             if is_skip_row_reply(text):
                 self.pending_skips.append((time.monotonic(), text, self.context.get("row")))
             else:
@@ -2048,10 +2095,12 @@ async def run_workflow(bot: str, steps: list[dict[str, Any]], has_header: bool,
                 add_log(f"[{self.label}] Wait over — resuming from where it stopped.")
 
         async def send_with_floodwait(self, message: str,
-                                      row_index: int | None = None) -> str:
+                                      row_index: int | None = None,
+                                      ignore_skip: bool = False) -> str:
             attempts = 0
             while not stop_requested:
-                if self.consume_pending_skip(row_index) is not None:
+                if not ignore_skip and \
+                        self.consume_pending_skip(row_index) is not None:
                     return "skip_row"
                 try:
                     await self.tg.send_message(self.entity, message)
@@ -2131,7 +2180,14 @@ async def run_workflow(bot: str, steps: list[dict[str, Any]], has_header: bool,
                             persist()
                             return False
                         entry["sent"] = False
-                    outcome = await self.send_with_floodwait("❌ Cancel", cancel_row)
+                    # A duplicate/late "already used" must not abort
+                    # the Cancel owed for this row.
+                    while self.pending_skips and isinstance(
+                            self.pending_skips[0][2], int) and \
+                            self.pending_skips[0][2] <= cancel_row:
+                        self.pending_skips.popleft()
+                    outcome = await self.send_with_floodwait(
+                        "❌ Cancel", cancel_row, ignore_skip=True)
                     if outcome in ("skip_row", "skipped"):
                         pending_cancel_rows.remove(entry)
                         persist()
@@ -2143,7 +2199,8 @@ async def run_workflow(bot: str, steps: list[dict[str, Any]], has_header: bool,
                     persist()
                     self.view["last_sent"] = "❌ Cancel"
                     run_state["last_sent"] = "❌ Cancel"
-                    add_log(f"[{self.label}] Row {cancel_row} successful — sent: ❌ Cancel")
+                    reason = entry.get("reason", "successful")
+                    add_log(f"[{self.label}] Row {cancel_row} {reason} — sent: ❌ Cancel")
                     window = max(float(wait_seconds), REPLY_CHECK_MIN_SECONDS)
                     if await self.wait_window(window):
                         while self.pending_skips and isinstance(self.pending_skips[0][2], int) \
@@ -2227,7 +2284,11 @@ async def run_workflow(bot: str, steps: list[dict[str, Any]], has_header: bool,
                             and not self.pending_waits and not self.pending_skips:
                         return "done", last_message, last_label
                     if self.consume_pending_skip(row_index) is not None:
-                        await interruptible_sleep(window_end - time.monotonic())
+                        if not is_column_a:
+                            await interruptible_sleep(
+                                window_end - time.monotonic())
+                        # After A: invalid -> Cancel goes out right
+                        # away (process_row), then the next row.
                         return "skip_row", last_message, last_label
                     if stop_requested:
                         self.set_position(row_index - 1, step_index - 1, True,
