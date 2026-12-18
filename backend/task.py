@@ -155,8 +155,7 @@ WAIT_MAX_RETRIES = 20
 # reply before sending the next message.
 REPLY_CHECK_MIN_SECONDS = 2.0
 # Accounts working in rotation during a run (Muhammad, 2026-12-18):
-# the first 3 logged-in accounts, in Switch-list order.
-ROTATION_ACCOUNTS = 3
+# ALL logged-in accounts, in Switch-list order (storage cap is 10).
 
 
 def parse_wait_seconds(text: str) -> float | None:
@@ -289,6 +288,93 @@ def is_success_row_reply(text: str) -> bool:
     return any(phrase in normalized for phrase in SUCCESS_ROW_PHRASES)
 
 
+def normalize_reply(text: str) -> str:
+    normalized = re.sub(r"[^a-z0-9]+", " ", (text or "").lower()).strip()
+    return re.sub(r"\s+", " ", normalized)
+
+
+# Smart recovery (Muhammad, 2026-12-18): the bot does not always
+# reply with the same text. When a reply is abnormal / out of the
+# serial flow, the site sends "/start" and restarts that row fresh
+# from Button 1 (max 2 recoveries per row, then the row is skipped).
+RECOVERY_TEXT = "/start"
+RECOVERY_MAX_ATTEMPTS = 2
+
+# The bot asking for the login — expected before column A is pasted,
+# abnormal if it comes again after A was already pasted.
+LOGIN_PROMPT_PHRASES = (
+    "enter the twit x acc login",
+    "enter the twit acc login",
+    "enter twit x acc login",
+    "enter the acc login",
+    "enter acc login",
+    "enter the login",
+    "enter login",
+    "send the login",
+    "send login",
+)
+
+
+def is_login_prompt_reply(text: str) -> bool:
+    normalized = normalize_reply(text)
+    return bool(normalized) and any(
+        phrase in normalized for phrase in LOGIN_PROMPT_PHRASES)
+
+
+# Clearly erroneous replies. During Button 1/2/3 only these count as
+# abnormal; ordinary menu/prompt replies proceed as before.
+ERROR_REPLY_PHRASES = (
+    "error", "invalid", "wrong", "not found", "failed", "failure",
+    "try again", "something went wrong", "not recognized",
+    "not recognised", "unknown command", "does not exist",
+    "doesnt exist", "no such", "cannot process", "could not process",
+    "unable to process", "session expired", "timed out", "timeout",
+)
+
+
+def is_error_reply(text: str) -> bool:
+    normalized = normalize_reply(text)
+    return bool(normalized) and any(
+        phrase in normalized for phrase in ERROR_REPLY_PHRASES)
+
+
+def is_known_reply(text: str) -> bool:
+    """Replies that are part of the normal serial flow and must never
+    trigger /start recovery."""
+    return bool(
+        is_success_row_reply(text)
+        or is_skip_row_reply(text)
+        or is_login_prompt_reply(text)
+        or parse_approved_reply(text)
+        or parse_wait_seconds(text) is not None
+    )
+
+
+def abnormal_reply_reason(text: str, after_a: bool) -> str | None:
+    """Why this reply is abnormal for the current phase, else None.
+
+    After column A was pasted, the only normal outcomes are success
+    (password prompt), invalid (already used), wait, or report
+    approved — anything else (including the login prompt coming
+    again) is abnormal. During Button 1/2/3 only clearly erroneous
+    replies are abnormal; menus/prompts proceed as before."""
+    if not text or not text.strip():
+        return None
+    if is_success_row_reply(text) or is_skip_row_reply(text) \
+            or parse_approved_reply(text) \
+            or parse_wait_seconds(text) is not None:
+        return None
+    if after_a:
+        if is_login_prompt_reply(text):
+            return "bot asked for the login again after column A was pasted"
+        return "unexpected reply after column A was pasted"
+    if is_login_prompt_reply(text):
+        return None
+    if is_error_reply(text):
+        return "error reply during the button steps"
+    return None
+
+
 # --------------------------------------------------------------------------- #
 # State
 # --------------------------------------------------------------------------- #
@@ -315,8 +401,8 @@ avatar_bytes: bytes | None = None
 avatar_missing = False
 client: TelegramClient | None = None
 client_account_id: str | None = None  # account (or pending login) the client belongs to
-# One Telethon client per account, cached: the run rotation keeps up
-# to 3 accounts connected at once, and reusing the same client object
+# One Telethon client per account, cached: the run rotation keeps every
+# logged-in account connected at once, and reusing the same client object
 # per account avoids two clients fighting over one session file.
 clients: dict[str, TelegramClient] = {}
 client_lock: asyncio.Lock | None = None
@@ -352,19 +438,19 @@ run_state: dict[str, Any] = {
     "resume_row": None,
     "resume_step": None,
     "resume_step_label": "",
-    # 3-account rotation live view: one entry per working account.
+    # All-account rotation live view: one entry per working account.
     "accounts": [],
     "rotation_note": "",
 }
 run_task: asyncio.Task | None = None
 stop_requested = False
 run_context: dict[str, Any] = {"row": None, "step": None, "a_submitted_row": None}
-# Per-account run context for the 3-account rotation:
+# Per-account run context for the all-account rotation:
 # account_id -> {row, step, a_submitted_row}
 run_contexts: dict[str, dict[str, Any]] = {}
 
 # Resume position persisted to data/resume.json so even a backend
-# restart resumes where Stop paused. Version 2 (3-account rotation):
+# restart resumes where Stop paused. Version 2 (multi-account rotation):
 # {version:2, dataset_key, sent, next_row (0-based next unassigned
 # row), reassign_rows [rows to hand out first], account_ids,
 # workers: {account_id: {row, step, phase, recorded, last_message,
@@ -1086,7 +1172,7 @@ async def disconnect_client() -> None:
 async def connect_client(account_id: str, session_path: Path,
                          api_id: Any, api_hash: str) -> TelegramClient:
     """Connect (or reuse) the Telethon client for one account.
-    Clients are cached per account so up to 3 accounts can stay
+    Clients are cached per account so every logged-in account can stay
     connected at once during a run, and no session file is ever
     opened by two clients at the same time."""
     global client, client_account_id
@@ -1204,12 +1290,12 @@ def health() -> dict[str, Any]:
 
 
 def rotation_accounts() -> list[dict[str, Any]]:
-    """First 3 logged-in accounts, in Switch-list order (Muhammad,
-    2026-12-18: automatic, no picker). Fewer if fewer are logged in."""
-    usable = [a for a in account_list()
-              if a.get("api_id") and a.get("api_hash")
-              and not a.get("needs_login")]
-    return usable[:ROTATION_ACCOUNTS]
+    """ALL logged-in accounts, in Switch-list order (Muhammad,
+    2026-12-18: automatic, no picker; however many are logged in,
+    all of them work — storage cap is 10)."""
+    return [a for a in account_list()
+            if a.get("api_id") and a.get("api_hash")
+            and not a.get("needs_login")]
 
 
 def status() -> dict[str, Any]:
@@ -1822,9 +1908,9 @@ async def interruptible_sleep(seconds: float) -> None:
 async def run_workflow(bot: str, steps: list[dict[str, Any]], has_header: bool,
                        reply_wait: float, resume: dict[str, Any] | None = None,
                        account_ids: list[str] | None = None) -> None:
-    """3-account rotation run (Muhammad, 2026-12-18).
+    """All-account rotation run (Muhammad, 2026-12-18).
 
-    The first 3 logged-in accounts work at the same time, each on its
+    Every logged-in account works at the same time, each on its
     own row: Button 1, Button 2, Button 3, column A only. When the
     bot tells one account to wait, that account pauses with its own
     countdown and resends the same step afterwards, while the other
@@ -1858,6 +1944,9 @@ async def run_workflow(bot: str, steps: list[dict[str, Any]], has_header: bool,
         "next_row": 0,
         "reassign_rows": [],
         "account_ids": [a["id"] for a in accounts],
+        # Smart-recovery budget per row (row index -> /start count),
+        # persisted so Stop/Resume never resets it.
+        "recovery_attempts": {},
     }
     worker_positions: dict[str, dict[str, Any] | None] = {a["id"]: None for a in accounts}
     sent_start = 0
@@ -1867,6 +1956,14 @@ async def run_workflow(bot: str, steps: list[dict[str, Any]], has_header: bool,
             shared["next_row"] = int(resume.get("next_row", 0) or 0)
             shared["reassign_rows"] = [int(r) for r in resume.get("reassign_rows", [])
                                        if isinstance(r, int) and 0 <= r < len(rows)]
+            for key, value in (resume.get("recovery_attempts") or {}).items():
+                try:
+                    row_idx = int(key)
+                    attempts = int(value)
+                except (TypeError, ValueError):
+                    continue
+                if 0 <= row_idx < len(rows) and attempts > 0:
+                    shared["recovery_attempts"][row_idx] = attempts
             for aid, pos in (resume.get("workers") or {}).items():
                 if not isinstance(pos, dict):
                     continue
@@ -1918,12 +2015,11 @@ async def run_workflow(bot: str, steps: list[dict[str, Any]], has_header: bool,
                 shared["next_row"] = len(rows)
 
     rotation_note = ""
-    if len(accounts) < ROTATION_ACCOUNTS:
+    if len(accounts) == 1:
         rotation_note = (
-            f"Only {len(accounts)} Telegram account(s) logged in — "
-            f"rotation is using {len(accounts)}. "
-            f"Login {ROTATION_ACCOUNTS - len(accounts)} more for the full "
-            f"{ROTATION_ACCOUNTS}-account rotation."
+            "Only 1 Telegram account logged in — running with that "
+            "account. Login more accounts and all of them will work "
+            "in rotation."
         )
 
     views: dict[str, dict[str, Any]] = {}
@@ -1977,6 +2073,8 @@ async def run_workflow(bot: str, steps: list[dict[str, Any]], has_header: bool,
             "sent": run_state.get("sent", 0),
             "next_row": shared["next_row"],
             "reassign_rows": list(shared["reassign_rows"]),
+            "recovery_attempts": {
+                str(k): v for k, v in shared["recovery_attempts"].items()},
             "account_ids": list(shared["account_ids"]),
             "workers": {aid: pos for aid, pos in worker_positions.items() if pos},
             "pending_cancels": [
@@ -2014,6 +2112,16 @@ async def run_workflow(bot: str, steps: list[dict[str, Any]], has_header: bool,
             run_contexts[self.id] = self.context
             self.pending_waits: deque[tuple[float, float, str]] = deque()
             self.pending_skips: deque[tuple[float, str, Any]] = deque()
+            # Abnormal replies awaiting smart recovery:
+            # (timestamp, text, row number, reason)
+            self.pending_abnormal: deque[tuple[float, str, Any, str]] = deque()
+            # Known non-outcome replies (report approved) after A.
+            self.pending_known: deque[tuple[float, str, Any]] = deque()
+            self.last_abnormal_reason = ""
+            # After a /start recovery, late "already used" replies
+            # from the aborted attempt must not skip the restarted
+            # row before A is pasted again.
+            self.ignore_skip_row: int | None = None
             self.view = views[self.id]
             pos = worker_positions.get(self.id)
             if pos and pos.get("phase") == "final":
@@ -2045,12 +2153,34 @@ async def run_workflow(bot: str, steps: list[dict[str, Any]], has_header: bool,
                 persist()  # Cancel owed survives a crash/restart
             if queue_invalid_cancel(text, account_id=self.id):
                 persist()  # invalid-row Cancel owed survives restart
+            row_number = self.context.get("row")
+            after_a = isinstance(row_number, int) and \
+                self.context.get("a_submitted_row") == row_number
             if is_skip_row_reply(text):
-                self.pending_skips.append((time.monotonic(), text, self.context.get("row")))
+                # Late invalid from an aborted attempt (after /start
+                # recovery, before A is pasted again) must not skip
+                # the restarted row.
+                if not (self.ignore_skip_row == row_number and not after_a):
+                    self.pending_skips.append(
+                        (time.monotonic(), text, row_number))
             else:
                 wait_seconds = parse_wait_seconds(text)
                 if wait_seconds is not None:
                     self.pending_waits.append((time.monotonic(), wait_seconds, text))
+            if parse_approved_reply(text):
+                self.pending_known.append((time.monotonic(), text, row_number))
+            # Smart recovery: queue abnormal replies for this row.
+            # A row already decided (successful / invalid Cancel owed)
+            # never recovers — its Cancel flow owns it now.
+            reason = abnormal_reply_reason(text, after_a)
+            if reason and isinstance(row_number, int) \
+                    and not self.success_recorded(row_number) \
+                    and not any(c.get("row") == row_number
+                                for c in pending_cancel_rows):
+                if not any(item[2] == row_number and item[1] == text
+                           for item in self.pending_abnormal):
+                    self.pending_abnormal.append(
+                        (time.monotonic(), text, row_number, reason))
 
         def consume_pending_wait(self) -> tuple[float, str] | None:
             if not self.pending_waits:
@@ -2069,6 +2199,32 @@ async def run_workflow(bot: str, steps: list[dict[str, Any]], has_header: bool,
                 self.pending_waits.clear()
                 return text
             return None
+
+        def consume_pending_abnormal(self, row_index: int) -> tuple[str, str] | None:
+            """First abnormal reply for this row; duplicates/stale
+            entries for the row are dropped so one abnormal episode
+            triggers exactly one recovery."""
+            found: tuple[str, str] | None = None
+            keep: deque[tuple[float, str, Any, str]] = deque()
+            for item in self.pending_abnormal:
+                if item[2] == row_index:
+                    if found is None:
+                        found = (item[1], item[3])
+                    continue
+                if isinstance(item[2], int) and item[2] < row_index:
+                    continue  # stale, from a finished row
+                keep.append(item)
+            self.pending_abnormal = keep
+            return found
+
+        def clear_row_queues(self, row_index: int) -> None:
+            self.pending_waits.clear()
+            self.pending_skips = deque(
+                item for item in self.pending_skips if item[2] != row_index)
+            self.pending_abnormal = deque(
+                item for item in self.pending_abnormal if item[2] != row_index)
+            self.pending_known = deque(
+                item for item in self.pending_known if item[2] != row_index)
 
         async def pause_countdown(self, seconds: float, message: str) -> None:
             """This account waits; the others keep working."""
@@ -2123,7 +2279,8 @@ async def run_workflow(bot: str, steps: list[dict[str, Any]], has_header: bool,
                               success_row: int | None = None) -> bool:
             end = time.monotonic() + max(0.0, seconds)
             while not stop_requested:
-                if self.pending_waits or self.pending_skips:
+                if self.pending_waits or self.pending_skips \
+                        or self.pending_abnormal:
                     return True
                 if success_row is not None and self.success_recorded(success_row):
                     return True
@@ -2132,16 +2289,23 @@ async def run_workflow(bot: str, steps: list[dict[str, Any]], has_header: bool,
                     break
                 await asyncio.sleep(min(0.1, remaining))
             return bool(self.pending_waits or self.pending_skips
+                        or self.pending_abnormal
                         or (success_row is not None
                             and self.success_recorded(success_row)))
 
         def set_position(self, row_idx: int, step_idx: int, recorded: bool,
                          phase: str = "steps", final_resend: bool = False,
-                         last_message: str = "", last_label: str = "") -> None:
+                         last_message: str = "", last_label: str = "",
+                         recovery_pending: bool = False,
+                         recovery_reason: str = "",
+                         recovery_start_sent: bool = False) -> None:
             worker_positions[self.id] = {
                 "row": row_idx, "step": step_idx, "phase": phase,
                 "recorded": recorded, "last_message": last_message,
                 "last_label": last_label, "final_resend": final_resend,
+                "recovery_pending": recovery_pending,
+                "recovery_reason": recovery_reason,
+                "recovery_start_sent": recovery_start_sent,
             }
             persist()
 
@@ -2226,6 +2390,11 @@ async def run_workflow(bot: str, steps: list[dict[str, Any]], has_header: bool,
             while not stop_requested:
                 if self.consume_pending_skip(row_index) is not None:
                     return "skip_row", last_message, last_label
+                abnormal = self.consume_pending_abnormal(row_index)
+                if abnormal is not None:
+                    self.last_abnormal_reason = \
+                        f"{abnormal[1]}: {abnormal[0][:200]}"
+                    return "abnormal", last_message, last_label
                 pending = self.consume_pending_wait()
                 if pending is not None:
                     seconds, text = pending
@@ -2256,6 +2425,8 @@ async def run_workflow(bot: str, steps: list[dict[str, Any]], has_header: bool,
                 last_message, last_label = message, step_label
                 if is_column_a:
                     self.context["a_submitted_row"] = row_index
+                    if self.ignore_skip_row == row_index:
+                        self.ignore_skip_row = None
                 if not recorded:
                     recorded = True
                     run_state["sent"] += 1
@@ -2282,14 +2453,21 @@ async def run_workflow(bot: str, steps: list[dict[str, Any]], has_header: bool,
                         window, success_row=row_index if is_column_a else None):
                     if is_column_a and self.success_recorded(row_index) \
                             and not self.pending_waits and not self.pending_skips:
+                        self.consume_pending_abnormal(row_index)
                         return "done", last_message, last_label
                     if self.consume_pending_skip(row_index) is not None:
+                        self.consume_pending_abnormal(row_index)
                         if not is_column_a:
                             await interruptible_sleep(
                                 window_end - time.monotonic())
                         # After A: invalid -> Cancel goes out right
                         # away (process_row), then the next row.
                         return "skip_row", last_message, last_label
+                    abnormal = self.consume_pending_abnormal(row_index)
+                    if abnormal is not None:
+                        self.last_abnormal_reason = \
+                            f"{abnormal[1]}: {abnormal[0][:200]}"
+                        return "abnormal", last_message, last_label
                     if stop_requested:
                         self.set_position(row_index - 1, step_index - 1, True,
                                           last_message=last_message,
@@ -2300,6 +2478,14 @@ async def run_workflow(bot: str, steps: list[dict[str, Any]], has_header: bool,
                     return "done", last_message, last_label
                 if stop_requested:
                     return "stop_next", last_message, last_label
+                if is_column_a and not self.success_recorded(row_index) \
+                        and not any(item[2] == row_index
+                                    for item in self.pending_known):
+                    # No outcome reply after A within the reply-wait
+                    # window: the flow is stuck/abnormal.
+                    self.last_abnormal_reason = \
+                        "no reply after column A was pasted"
+                    return "abnormal", last_message, last_label
                 return "done", last_message, last_label
             if self.consume_pending_skip(row_index) is not None:
                 return "skip_row", last_message, last_label
@@ -2307,14 +2493,112 @@ async def run_workflow(bot: str, steps: list[dict[str, Any]], has_header: bool,
                               last_message=last_message, last_label=last_label)
             return "stop_resend", last_message, last_label
 
+        async def send_recovery_start(self, row_idx: int, reason: str,
+                                      start_sent: bool = False) -> str:
+            """Smart recovery: send "/start" once, let the bot reset,
+            then the row restarts fresh from Button 1. Wait replies
+            pause this account and /start is resent afterwards.
+            Returns "done" | "stopped". Position is persisted at
+            every stage so Stop/Resume never double-sends /start."""
+            row_index = row_idx + 1
+            self.context.update({"row": row_index, "step": 0})
+            self.view.update({"row": row_index, "state": "working",
+                              "step_label": "Smart recovery (/start)"})
+            while True:
+                self.set_position(
+                    row_idx, 0, False, recovery_pending=True,
+                    recovery_reason=reason, recovery_start_sent=start_sent)
+                if stop_requested:
+                    return "stopped"
+                if not start_sent:
+                    outcome = await self.send_with_floodwait(
+                        RECOVERY_TEXT, row_index, ignore_skip=True)
+                    if outcome == "stopped":
+                        self.set_position(
+                            row_idx, 0, False, recovery_pending=True,
+                            recovery_reason=reason,
+                            recovery_start_sent=False)
+                        return "stopped"
+                    start_sent = True
+                    self.view["last_sent"] = RECOVERY_TEXT
+                    run_state["last_sent"] = RECOVERY_TEXT
+                    self.set_position(
+                        row_idx, 0, False, recovery_pending=True,
+                        recovery_reason=reason, recovery_start_sent=True)
+                # Brief reset wait; menu/prompt replies are expected.
+                await self.wait_window(REPLY_CHECK_MIN_SECONDS)
+                if stop_requested:
+                    # /start already sent — Resume restarts the row
+                    # from Button 1 without sending /start again.
+                    self.set_position(row_idx, 0, False)
+                    return "stopped"
+                pending = self.consume_pending_wait()
+                if pending is not None:
+                    seconds, text = pending
+                    await self.pause_countdown(seconds + 1, text)
+                    if stop_requested:
+                        self.set_position(
+                            row_idx, 0, False, recovery_pending=True,
+                            recovery_reason=reason,
+                            recovery_start_sent=False)
+                        return "stopped"
+                    start_sent = False  # bot rejected it; resend /start
+                    continue
+                break
+            self.clear_row_queues(row_index)
+            if self.context.get("a_submitted_row") == row_index:
+                self.context["a_submitted_row"] = None
+            self.ignore_skip_row = row_index
+            self.set_position(row_idx, 0, False)
+            return "done"
+
+        async def handle_abnormal(self, row_idx: int, reason: str) -> str:
+            """Decide recovery for an abnormal row. Returns
+            "restart" | "skip_row" | "stopped". Max 2 recoveries
+            per row; after that the row is skipped, never saved."""
+            row_index = row_idx + 1
+            attempts = int(shared["recovery_attempts"].get(row_idx, 0))
+            if attempts >= RECOVERY_MAX_ATTEMPTS:
+                add_log(
+                    f"[{self.label}] Row {row_index}: still abnormal "
+                    f"after {RECOVERY_MAX_ATTEMPTS} recoveries "
+                    f"({reason}) — row skipped, not saved.", "warning")
+                self.clear_row_queues(row_index)
+                worker_positions[self.id] = None
+                persist()
+                return "skip_row"
+            attempts += 1
+            shared["recovery_attempts"][row_idx] = attempts
+            add_log(
+                f"[{self.label}] Row {row_index}: unexpected reply "
+                f"({reason}) — sent {RECOVERY_TEXT} and restarting "
+                f"row (attempt {attempts}/{RECOVERY_MAX_ATTEMPTS}).",
+                "warning")
+            persist()
+            outcome = await self.send_recovery_start(row_idx, reason)
+            return "restart" if outcome == "done" else "stopped"
+
         async def process_row(self, row_idx: int, start_step: int,
                               start_recorded: bool,
-                              last_message: str, last_label: str) -> str:
+                              last_message: str, last_label: str,
+                              recovery_pending: bool = False,
+                              recovery_reason: str = "",
+                              recovery_start_sent: bool = False) -> str:
             """Returns "done" | "skip_row" | "stopped"."""
             row = rows[row_idx]
             row_index = row_idx + 1
             self.view.update({"row": row_index, "state": "working"})
             run_state["current_row"] = row_index
+            if recovery_pending:
+                # Resume mid-recovery: finish the /start reset (or
+                # skip it if already sent), then restart the row.
+                if await self.send_recovery_start(
+                        row_idx, recovery_reason,
+                        start_sent=recovery_start_sent) == "stopped":
+                    return "stopped"
+                start_step = 0
+                start_recorded = False
+                last_message, last_label = "", ""
             if start_step == 0:
                 add_log(f"[{self.label}] — Row {row_index} started —")
             for step_idx in range(start_step, len(steps)):
@@ -2362,6 +2646,13 @@ async def run_workflow(bot: str, steps: list[dict[str, Any]], has_header: bool,
                                 worker_positions[self.id] = None
                                 persist()
                             return "stopped"
+                if outcome == "abnormal":
+                    decision = await self.handle_abnormal(
+                        row_idx, self.last_abnormal_reason or "unexpected reply")
+                    if decision == "restart":
+                        return await self.process_row(
+                            row_idx, 0, False, "", "")
+                    return decision  # "skip_row" | "stopped"
                 if outcome == "skip_row":
                     add_log(f"[{self.label}] Bot: login already used — "
                             f"skipping row {row_index}.", "warning")
@@ -2395,6 +2686,7 @@ async def run_workflow(bot: str, steps: list[dict[str, Any]], has_header: bool,
             last_message = str(pos.get("last_message", ""))
             need_resend = bool(pos.get("final_resend") and last_message)
             retries = 0
+            abnormal_reason = ""
             while reply_wait > 0 or need_resend:
                 if stop_requested:
                     self.set_position(row_idx, len(steps) - 1, True,
@@ -2417,10 +2709,21 @@ async def run_workflow(bot: str, steps: list[dict[str, Any]], has_header: bool,
                     if reply_wait <= 0:
                         break
                 if not await self.wait_window(reply_wait, success_row=row_index):
+                    if not self.success_recorded(row_index) and not any(
+                            item[2] == row_index
+                            for item in self.pending_known):
+                        abnormal_reason = \
+                            "no reply after column A was pasted"
                     break
                 if self.success_recorded(row_index) and not self.pending_waits:
+                    self.consume_pending_abnormal(row_index)
                     break
                 if self.consume_pending_skip(row_index) is not None:
+                    self.consume_pending_abnormal(row_index)
+                    break
+                abnormal = self.consume_pending_abnormal(row_index)
+                if abnormal is not None:
+                    abnormal_reason = f"{abnormal[1]}: {abnormal[0][:200]}"
                     break
                 pending = self.consume_pending_wait()
                 if pending is None or not last_message:
@@ -2437,6 +2740,11 @@ async def run_workflow(bot: str, steps: list[dict[str, Any]], has_header: bool,
                                       last_label=str(pos.get("last_label", "")))
                     return "stopped"
                 need_resend = True
+            if abnormal_reason and not stop_requested:
+                decision = await self.handle_abnormal(row_idx, abnormal_reason)
+                if decision == "restart":
+                    return await self.process_row(row_idx, 0, False, "", "")
+                return decision  # "skip_row" | "stopped"
             worker_positions[self.id] = None
             persist()
             if not await self.send_pending_cancels(up_to_row=row_index):
@@ -2471,7 +2779,11 @@ async def run_workflow(bot: str, steps: list[dict[str, Any]], has_header: bool,
                         outcome = await self.process_row(
                             row_idx, start_step, bool(pos.get("recorded")),
                             str(pos.get("last_message", "")),
-                            str(pos.get("last_label", "")))
+                            str(pos.get("last_label", "")),
+                            recovery_pending=bool(pos.get("recovery_pending")),
+                            recovery_reason=str(pos.get("recovery_reason", "")),
+                            recovery_start_sent=bool(
+                                pos.get("recovery_start_sent")))
                         if outcome == "stopped":
                             break
                         continue
@@ -2593,16 +2905,16 @@ async def start_run(payload: dict[str, Any]) -> dict[str, Any]:
             pending_cancel_rows.clear()
             add_log("Saved pause position no longer matches the file — "
                     "starting from the beginning.", "warning")
-    # First 3 logged-in accounts in Switch-list order work in rotation
-    # (on Resume, the accounts that were working keep their rows).
+    # ALL logged-in accounts in Switch-list order work in rotation
+    # (on Resume, the accounts that were working keep their rows, and
+    # any other logged-in account joins in too).
     if resume and resume.get("account_ids"):
         candidates = [a for a in (find_account(i) for i in resume["account_ids"])
                       if a and a.get("api_id") and a.get("api_hash")
                       and not a.get("needs_login")]
-        if len(candidates) < ROTATION_ACCOUNTS:
-            for account in rotation_accounts():
-                if account not in candidates and len(candidates) < ROTATION_ACCOUNTS:
-                    candidates.append(account)
+        for account in rotation_accounts():
+            if account not in candidates:
+                candidates.append(account)
     else:
         candidates = rotation_accounts()
     if not candidates:
@@ -2641,12 +2953,12 @@ async def start_run(payload: dict[str, Any]) -> dict[str, Any]:
     )
     if resume:
         message = "Resuming — every account continues from its exact spot."
-    elif len(authorized_accounts) < ROTATION_ACCOUNTS:
-        message = (f"Started with {len(authorized_accounts)} account(s). "
-                   f"Login {ROTATION_ACCOUNTS - len(authorized_accounts)} more "
-                   f"for the full {ROTATION_ACCOUNTS}-account rotation.")
+    elif len(authorized_accounts) == 1:
+        message = ("Started with 1 account. Login more accounts and "
+                   "all of them will work in rotation.")
     else:
-        message = f"Started — {ROTATION_ACCOUNTS} accounts working in rotation."
+        message = (f"Started — all {len(authorized_accounts)} logged-in "
+                   f"accounts working in rotation.")
     return {"ok": True, "message": message, "run": run_state}
 
 def stop_run() -> dict[str, Any]:
