@@ -242,6 +242,7 @@
 <script>
 const $ = id => document.getElementById(id);
 const STORAGE_KEY = "telegram-bot-details-v1";
+const A_STORAGE_KEY = "telegram-bot-fixed-v3"; /* A-column site settings, same browser */
 const OLD_STORAGE_KEY = "telegram-bot-workflow-v2";
 const STEP_LABELS = ["Button 1","Button 2","Button 3","A column","B column","C column","D column"];
 let dataset = null;
@@ -301,13 +302,51 @@ function buildSteps(){
   ];
 }
 function applySteps(steps){
-  if(!Array.isArray(steps)) return;
+  /* Fill only empty fields — never overwrite this site's own values. */
+  if(!Array.isArray(steps)) return false;
+  let filled = false;
   const buttons = steps.filter(s => s && s.type === "button");
-  if(buttons[0]) $("btn1").value = buttons[0].text || "";
-  if(buttons[1]) $("btn2").value = buttons[1].text || "";
-  if(buttons[2]) $("btn3").value = buttons[2].text || "";
-  const w = steps.find(s => s && s.wait !== undefined);
-  if(w) $("wait").value = Number(w.wait) || 0;
+  ["btn1","btn2","btn3"].forEach((id, i) => {
+    if(!$(""+id).value.trim() && buttons[i] && buttons[i].text){
+      $(id).value = buttons[i].text; filled = true;
+    }
+  });
+  return filled;
+}
+function settingsIncomplete(){
+  return !$("bot").value.trim() || !$("btn1").value.trim()
+    || !$("btn2").value.trim() || !$("btn3").value.trim();
+}
+function fillEmptySettings(src, includeWait){
+  if(!src) return false;
+  let filled = false;
+  if(!$("bot").value.trim() && src.bot){ $("bot").value = src.bot; filled = true; }
+  ["btn1","btn2","btn3"].forEach(id => {
+    if(!$(id).value.trim() && src[id]){ $(id).value = src[id]; filled = true; }
+  });
+  if(includeWait && src.wait !== undefined && src.wait !== ""){
+    $("wait").value = src.wait; filled = true;
+  }
+  if(Array.isArray(src.steps)) filled = applySteps(src.steps) || filled;
+  return filled;
+}
+/* First time here the fields start blank — copy bot/button names/wait
+   from the A-column site's saved settings so nothing needs retyping.
+   Only empty fields are filled; once saved here they are this site's
+   own values and later edits on either site stay separate. */
+function inheritFromASiteLocal(includeWait){
+  if(!settingsIncomplete() && !includeWait) return false;
+  let filled = false;
+  try{
+    const a = JSON.parse(localStorage.getItem(A_STORAGE_KEY) || "null");
+    filled = fillEmptySettings(a, includeWait) || filled;
+    if(settingsIncomplete()){
+      const old = JSON.parse(localStorage.getItem(OLD_STORAGE_KEY) || "null");
+      filled = fillEmptySettings(old, includeWait) || filled;
+    }
+  }catch(e){}
+  if(filled) saveSettings();
+  return filled;
 }
 
 /* ---------- auto-save (browser) ---------- */
@@ -322,16 +361,20 @@ function saveSettings(){
   }catch(e){}
 }
 function loadSettings(){
+  let hadOwn = false;
   try{
     const data = JSON.parse(localStorage.getItem(STORAGE_KEY) || "null");
     if(data){
+      hadOwn = true;
       if(typeof data.bot === "string") $("bot").value = data.bot;
       $("btn1").value = data.btn1 || ""; $("btn2").value = data.btn2 || ""; $("btn3").value = data.btn3 || "";
       if(data.wait !== undefined) $("wait").value = data.wait;
-      return true;
     }
   }catch(e){}
-  return false;
+  /* Blank fields inherit from the A-column site (wait only when this
+     site has never saved its own settings). */
+  inheritFromASiteLocal(!hadOwn);
+  return hadOwn;
 }
 ["bot","btn1","btn2","btn3","wait"].forEach(id => $(id).addEventListener("input", saveSettings));
 
@@ -565,6 +608,7 @@ $("logoutProfile").addEventListener("click", doLogout);
 
 /* ---------- run / stop ---------- */
 function validateBeforeRun(){
+  inheritFromASiteLocal(false);
   const problems = [];
   if(!$("bot").value.trim()) problems.push("Bot username is empty.");
   if(!$("btn1").value.trim()) problems.push("Button 1 name is empty.");
@@ -755,8 +799,23 @@ async function init(){
     if(cfg.api_hash_set) $("apiHashHint").textContent = "API hash is saved in the backend — only type a new one to change it.";
     if(!hadLocal && Array.isArray(cfg.steps) && cfg.steps.length){
       applySteps(cfg.steps);
-      if(cfg.bot) $("bot").value = cfg.bot;
+      if(cfg.bot && !$("bot").value.trim()) $("bot").value = cfg.bot;
+      const w = cfg.steps.find(s => s && s.wait !== undefined);
+      if(w && settingsIncomplete()) $("wait").value = Number(w.wait) || 0;
       saveSettings();
+    }
+    if(settingsIncomplete()){
+      /* Still blank (e.g. different browser): copy from the A-column
+         site's backend config, empty fields only. */
+      try{
+        const aCfg = await api("/api/config");
+        const src = { bot: aCfg.bot, steps: aCfg.steps };
+        if(!hadLocal && Array.isArray(aCfg.steps)){
+          const w = aCfg.steps.find(s => s && s.wait !== undefined);
+          if(w) src.wait = Number(w.wait) || 0;
+        }
+        if(fillEmptySettings(src, !hadLocal)) saveSettings();
+      }catch(e){ /* A config unavailable — warning stays as before */ }
     }
     const ds = await api("/api/details/dataset");
     dataset = ds.dataset;
