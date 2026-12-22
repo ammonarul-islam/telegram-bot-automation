@@ -307,6 +307,14 @@ def normalize_reply(text: str) -> str:
 RECOVERY_TEXT = "/start"
 RECOVERY_MAX_ATTEMPTS = 2
 
+# Details/file-submit website only (Muhammad, 2026-12-22): approvals
+# from the bot can take a long time after the last submit — there is
+# NO fixed duration. After a clean finish the site keeps listening
+# and showing approved usernames until the LAST username in the file
+# (last non-empty column A) is approved — then all approvals have
+# come and the wait ends by itself. Stop ends it early; if that last
+# username never approves, the wait runs until he stops it.
+
 # The bot asking for the login — expected before column A is pasted,
 # abnormal if it comes again after A was already pasted.
 LOGIN_PROMPT_PHRASES = (
@@ -400,6 +408,8 @@ def _fresh_run_state() -> dict[str, Any]:
         "stop_requested": False, "can_resume": False,
         "resume_row": None, "resume_step": None, "resume_step_label": "",
         "accounts": [], "account_ids": [], "rotation_note": "",
+        "approval_wait": False, "approval_wait_elapsed": 0,
+        "approval_wait_target": "",
     }
 
 
@@ -730,15 +740,32 @@ def clear_approved(state: ModeState = A_STATE) -> int:
     return count
 
 
+def normalize_username(value: Any) -> str:
+    """Compare usernames ignoring a leading @ and case."""
+    return str(value or "").strip().lstrip("@").strip().lower()
+
+
+def approval_wait_target(rows: list[list[Any]]) -> str:
+    """Last submitted username: column A of the last row that has
+    one. Its approval means every approval has arrived."""
+    for row in reversed(rows):
+        if row and str(row[0]).strip():
+            return str(row[0]).strip()
+    return ""
+
+
 def record_approved(text: str, row: Any = None,
                     message_id: Any = None,
-                    state: ModeState = A_STATE) -> dict[str, Any] | None:
-    """Keep the username from a report-approved reply (once, memory only)."""
+                    state: ModeState = A_STATE,
+                    account_id: Any = None) -> dict[str, Any] | None:
+    """Keep the username from a report-approved reply (once, memory only).
+    Message ids are per-account chats, so the dedupe key carries the
+    account too — the same numeric id on another ID is a new approval."""
     parsed = parse_approved_reply(text)
     if not parsed:
         return None
     if message_id is not None:
-        key = f"msg:{message_id}"
+        key = f"msg:{account_id or ''}:{message_id}"
     else:
         key = f"{parsed['username']}|{row}|{parsed['amount']}"
     if any(entry.get("_key") == key for entry in state.approved):
@@ -1468,6 +1495,11 @@ def status(state: ModeState = A_STATE) -> dict[str, Any]:
         "work_finished": work_finished(state),
         "approved_count": len(state.approved),
         "approved_last": state.approved[-1].get("username", "") if state.approved else "",
+        # Details site shows the approved usernames list (usernames
+        # only) under the live log, including late approvals.
+        "approved_usernames": (
+            [e.get("username", "") for e in state.approved]
+            if state.name == "details" else []),
         "successful_count": len(state.successful_rows) if state.name == "a" else 0,
         "successful_last": (state.successful_rows[-1].get("a_value", "")
                             if state.name == "a" and state.successful_rows else ""),
@@ -1912,6 +1944,9 @@ def parse_xlsx(raw: bytes) -> list[list[Any]]:
 def upload(name: str, raw: bytes, has_header: bool = False,
            state: ModeState = A_STATE) -> dict[str, Any]:
     has_header = False  # data always starts from the first row
+    if state.run_state["running"]:
+        raise ApiError(status_code=400,
+                       detail="A run is active — stop it first, then upload a file.")
     name = name or "upload"
     lower = name.lower()
     if len(raw) > 20 * 1024 * 1024:
@@ -2043,7 +2078,9 @@ def cleanup_work_data(state: ModeState = A_STATE) -> dict[str, Any]:
         "last_sent": "", "last_reply": "", "last_reply_time": "",
         "paused": False, "wait_remaining": 0, "wait_total": 0,
         "wait_message": "", "error": "", "user_paused": False,
-        "stop_requested": False,
+        "stop_requested": False, "approval_wait": False,
+        "approval_wait_elapsed": 0, "approval_wait_target": "",
+        "accounts": [], "account_ids": [], "rotation_note": "",
     })
     sync_resume_status(state)
     add_log("Work data deleted after refresh. Login and button texts kept.",
@@ -2333,7 +2370,7 @@ async def run_workflow(bot: str, steps: list[dict[str, Any]], has_header: bool,
             record_approved(
                 text, row=self.context.get("row"),
                 message_id=getattr(_msg, "id", None) or getattr(event, "id", None),
-                state=state)
+                state=state, account_id=self.id)
             if not is_details:
                 if record_successful_row(text, account_id=self.id):
                     persist()  # Cancel owed survives a crash/restart
@@ -3040,6 +3077,114 @@ async def run_workflow(bot: str, steps: list[dict[str, Any]], has_header: bool,
         if all_done and not run_state["error"]:
             completed = True
             clear_resume(state)
+            if is_details and not state.stop_requested:
+                # Approval wait (Muhammad, 2026-12-22): bot approvals
+                # can take a long time after the last submit, with no
+                # fixed duration: keep listening on the working IDs
+                # until the last username is approved. run_state stays
+                # "running", so Start/Switch/selection/cleanup and
+                # backend auto-update stay blocked, refresh deletes
+                # nothing, and the finished flag (refresh-cleanup)
+                # is only set when the wait ends. Stop ends it early.
+                target = approval_wait_target(rows)
+                target_norm = normalize_username(target)
+                already = bool(target_norm) and any(
+                    normalize_username(e.get("username")) == target_norm
+                    for e in state.approved)
+                if already:
+                    log(f"All rows finished and the last username "
+                        f"({target}) is already approved — all "
+                        f"{len(state.approved)} approved username(s) "
+                        "are in. Download them before refreshing "
+                        "the page.")
+                else:
+                    run_state.update({
+                        "approval_wait": True,
+                        "approval_wait_elapsed": 0,
+                        "approval_wait_target": target,
+                        "current_step_label": "Waiting for approvals",
+                        "current_row": None, "current_step": None,
+                        "paused": False, "wait_remaining": 0,
+                        "wait_message": "",
+                    })
+                    for worker in workers:
+                        worker.context.update(
+                            {"row": None, "step": None,
+                             "a_submitted_row": None})
+                        worker.view.update({
+                            "state": "waiting_approvals",
+                            "step_label": "Waiting for approvals",
+                            "wait_remaining": 0,
+                        })
+                        if worker.tg is not None and worker.entity is not None:
+                            try:
+                                worker.tg.add_event_handler(
+                                    worker.handler,
+                                    events.NewMessage(from_users=worker.entity))
+                            except Exception as exc:
+                                log(f"[{worker.label}] Could not keep "
+                                    f"listening for approvals: {exc}",
+                                    "warning")
+                    sync_global_view()
+                    if target:
+                        log("All rows finished. Waiting for approvals "
+                            f"until the last username ({target}) is "
+                            "approved — approved usernames will appear "
+                            "below the live log. Press Stop to end "
+                            "the wait early.")
+                    else:
+                        log("All rows finished. Waiting for approvals "
+                            "— approved usernames will appear below "
+                            "the live log. Press Stop to end the wait.")
+                    started = time.monotonic()
+                    ended_early = False
+                    target_arrived = False
+                    try:
+                        while True:
+                            if state.stop_requested:
+                                ended_early = True
+                                break
+                            if target_norm and any(
+                                    normalize_username(e.get("username"))
+                                    == target_norm
+                                    for e in state.approved):
+                                target_arrived = True
+                                break
+                            elapsed = int(time.monotonic() - started)
+                            run_state["approval_wait_elapsed"] = elapsed
+                            for worker in workers:
+                                worker.view["wait_remaining"] = elapsed
+                            sync_global_view()
+                            await asyncio.sleep(0.25)
+                    finally:
+                        for worker in workers:
+                            if worker.handler is not None \
+                                    and worker.tg is not None:
+                                try:
+                                    worker.tg.remove_event_handler(
+                                        worker.handler)
+                                except Exception:
+                                    pass
+                            worker.view.update({
+                                "state": "done", "wait_remaining": 0,
+                                "step_label": "",
+                            })
+                        run_state.update({
+                            "approval_wait": False,
+                            "current_step_label": "",
+                        })
+                        sync_global_view()
+                    if target_arrived:
+                        log(f"Last username ({target}) approved — all "
+                            f"approvals have come. "
+                            f"{len(state.approved)} approved "
+                            "username(s) in total — download them "
+                            "before refreshing the page.")
+                    elif ended_early:
+                        log("Approval wait ended early. "
+                            f"{len(state.approved)} approved "
+                            "username(s) so far — download them "
+                            "before refreshing the page.")
             mark_work_finished(state)
             log("All rows finished. Refresh the page to delete the "
                     "work data — login and button texts will stay.")
@@ -3064,6 +3209,9 @@ async def run_workflow(bot: str, steps: list[dict[str, Any]], has_header: bool,
             "wait_total": 0,
             "wait_message": "",
             "state.stop_requested": False,
+            "stop_requested": False,
+            "approval_wait": False,
+            "approval_wait_elapsed": 0,
         })
         sync_global_view()
         sync_resume_status(state)
@@ -3088,6 +3236,11 @@ async def _start_run_locked(payload: dict[str, Any],
                             state: ModeState) -> dict[str, Any]:
     global run_task, stop_requested, telegram_state
     if state.run_state["running"]:
+        if state.run_state.get("approval_wait"):
+            raise ApiError(
+                status_code=400,
+                detail="Still waiting for late approvals — press Stop "
+                       "to end the wait first, then Start.")
         raise ApiError(status_code=400, detail="A run is already active.")
     bot = payload_str(payload, "bot").strip()
     has_header = False
@@ -3207,6 +3360,13 @@ def stop_run(state: ModeState = A_STATE) -> dict[str, Any]:
     if state is A_STATE:
         stop_requested = True
     state.run_state["stop_requested"] = True
+    if state.run_state.get("approval_wait"):
+        add_log("Stop pressed — ending the approval wait.",
+                "warning", state=state)
+        return {"ok": True,
+                "message": "Ending the approval wait… download the "
+                           "approved usernames before refreshing.",
+                "run": state.run_state}
     add_log("Stop pressed — pausing here. Press Resume to continue from this exact spot.",
             "warning", state=state)
     return {"ok": True, "message": "Pausing… press Resume to continue from here.",
@@ -3458,7 +3618,10 @@ class Handler(BaseHTTPRequestHandler):
                     200, body, content_type,
                     {"Content-Disposition": f'attachment; filename="{filename}"'},
                 )
-                clear_approved(state)  # downloaded — no longer kept on the server
+                # During the details approval wait, keep the list so
+                # late approvals join it and a final download has all.
+                if not state.run_state.get("approval_wait"):
+                    clear_approved(state)
             elif self.command == "GET" and path == "/api/successful/download.xlsx" \
                     and state is A_STATE:
                 body, content_type, filename = build_successful_xlsx()

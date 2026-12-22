@@ -55,6 +55,10 @@
   .account-row{background:#0f172a;border:1px solid #334155;border-radius:12px;padding:10px 12px;font-size:14px;line-height:1.55}
   .account-row .who{font-weight:700}
   .account-row .wait{color:#fbbf24;font-weight:700}
+  .approved-box{display:none;margin-top:12px}
+  .approved-box.show{display:block}
+  .approved-box label{font-weight:700;color:#4ade80}
+  #approvedList{min-height:0;max-height:260px;margin:0}
   .bar{height:16px;background:#0f172a;border:1px solid #475569;border-radius:999px;overflow:hidden;margin:12px 0 6px}
   .bar>div{height:100%;width:0%;background:#16a34a;transition:width .5s}
   .dot{display:inline-block;width:11px;height:11px;border-radius:50%;background:#64748b;margin-right:8px;vertical-align:middle}
@@ -222,7 +226,7 @@
       <button class="download span6" id="downloadApproved" disabled>⬇ Download Excel — 0 approved</button>
     </div>
     <p class="hint warn" id="runWarn"></p>
-    <p class="hint" id="runHint">Ticked IDs in Switch work in rotation — when the bot tells one to wait, the others keep working. Stop pauses — Start resumes from the exact spot. Both websites can run at the same time only with different IDs. After work finishes, refresh the page to delete the work data — login, button texts and ID selection stay.</p>
+    <p class="hint" id="runHint">Ticked IDs in Switch work in rotation — when the bot tells one to wait, the others keep working. Stop pauses — Start resumes from the exact spot. Both websites can run at the same time only with different IDs. After all rows finish, the site keeps waiting for approvals until the last username in the file is approved, showing approved usernames below the live log (End wait stops it early). Download them before refreshing after the wait — that refresh deletes the work data; login, button texts and ID selection stay.</p>
   </div>
 
   <div class="card live">
@@ -241,6 +245,10 @@
     <p class="hint" id="liveProgress">Sent 0 messages.</p>
     <label>Live log</label>
     <pre id="log">Nothing yet.</pre>
+    <div class="approved-box" id="approvedBox">
+      <label id="approvedTitle">Approved usernames (0)</label>
+      <pre id="approvedList"></pre>
+    </div>
   </div>
 </main>
 
@@ -757,11 +765,20 @@ function renderLive(s){
   $("switchBtn").disabled = runActive;
   $("logoutProfile").disabled = runActive;
   if($("switcherModal").classList.contains("show")) renderAccountList();
+  const approvalWait = running && !!run.approval_wait;
+  const approvalElapsed = approvalWait ? Math.max(0, run.approval_wait_elapsed || 0) : 0;
+  const approvalClock = Math.floor(approvalElapsed / 60) + ":" + String(approvalElapsed % 60).padStart(2, "0");
+  const approvalTarget = run.approval_wait_target || "";
   const paused = running && !!run.paused;
   const userPaused = !running && !!run.user_paused;
   $("liveDot").className = "dot" + (paused || userPaused ? " paused" : running ? " on" : "");
   const banner = $("pausedBanner");
-  if(paused){
+  if(approvalWait){
+    banner.textContent = approvalTarget
+      ? `⏳ All rows finished — waiting for the last username (${approvalTarget}) to be approved… ${approvalClock} so far. Approved usernames appear below the live log. Press End wait to stop early.`
+      : `⏳ All rows finished — waiting for approvals… ${approvalClock} so far. Approved usernames appear below the live log. Press End wait to stop.`;
+    banner.className = "paused-banner show";
+  }else if(paused){
     banner.textContent = `⏳ Bot asked to wait — paused for ${run.wait_remaining ?? 0} more seconds, then it will resume from where it stopped.`;
     banner.className = "paused-banner show";
   }else{
@@ -781,13 +798,19 @@ function renderLive(s){
   }else if(!running && !selectedIds.length && accounts.length){
     $("runWarn").textContent = "⚠ No ID selected — open Switch and tick at least one ID.";
   }
-  $("runBtn").textContent = running ? "▶ Running…" : userPaused ? "▶ Resume" : "▶ Start";
+  $("runBtn").textContent = approvalWait ? "⏳ Waiting for approvals…" : running ? "▶ Running…" : userPaused ? "▶ Resume" : "▶ Start";
   $("stopBtn").disabled = !running || !!run.stop_requested;
-  $("stopBtn").textContent = running && run.stop_requested ? "■ Pausing…" : "■ Stop";
+  $("stopBtn").textContent = approvalWait
+    ? (run.stop_requested ? "■ Ending wait…" : "■ End wait")
+    : running && run.stop_requested ? "■ Pausing…" : "■ Stop";
   const totalRows = run.total_rows || (dataset ? dataset.total_rows : 0) || 0;
   const totalMessages = run.total_messages || (totalRows ? totalRows * 7 : 0);
   const sent = run.sent || 0;
-  if(paused){
+  if(approvalWait){
+    $("liveStatus").textContent = approvalTarget
+      ? `⏳ Waiting for last username (${approvalTarget})… ${approvalClock}`
+      : `⏳ Waiting for approvals… ${approvalClock}`;
+  }else if(paused){
     $("liveStatus").textContent = `⏳ Waiting — ${run.wait_remaining ?? 0} more seconds…`;
   }else if(running && run.stop_requested){
     $("liveStatus").textContent = "⏸ Pausing…";
@@ -805,7 +828,8 @@ function renderLive(s){
     : "—";
   const stepLabel = run.current_step_label
     || (run.current_step ? STEP_LABELS[run.current_step - 1] || (run.current_step + " step") : "");
-  $("liveStep").textContent = running && stepLabel ? stepLabel
+  $("liveStep").textContent = approvalWait ? "Waiting for approvals"
+    : running && stepLabel ? stepLabel
     : userPaused ? (run.resume_step_label || "—")
     : (running ? "Starting…" : "—");
   $("liveSent").textContent = run.last_sent || "—";
@@ -821,6 +845,7 @@ function renderLive(s){
     const where = a.row ? `Row ${a.row}${a.step_label ? " · " + a.step_label : ""}` : "—";
     const state = a.state === "waiting"
       ? `<span class="wait">⏳ Waiting ${a.wait_remaining ?? 0}s</span>`
+      : a.state === "waiting_approvals" ? `<span class="wait">⏳ Waiting for approvals ${approvalClock}</span>`
       : a.state === "working" ? "▶ Working"
       : a.state === "paused" ? "⏸ Paused"
       : a.state === "done" ? "✓ Done" : esc(a.state || "");
@@ -828,7 +853,11 @@ function renderLive(s){
   }).join("");
   const pct = totalMessages ? Math.min(100, Math.round(sent * 100 / totalMessages)) : 0;
   $("liveBar").style.width = pct + "%";
+  const approvedNames = Array.isArray(s.approved_usernames) ? s.approved_usernames : [];
   const approvedCount = s.approved_count || 0;
+  $("approvedBox").className = "approved-box" + (approvedNames.length || approvalWait ? " show" : "");
+  $("approvedTitle").textContent = `Approved usernames (${approvedNames.length})`;
+  $("approvedList").textContent = approvedNames.join("\n");
   $("downloadApproved").disabled = !approvedCount;
   $("downloadApproved").textContent =
     `⬇ Download Excel — ${approvedCount} approved`;
@@ -871,7 +900,7 @@ async function cleanupWorkOnLoad(){
   try{
     const s = await api("/api/details/status");
     const run = s.run || {};
-    if(run.running || run.can_resume || run.user_paused) return;
+    if(run.running || run.approval_wait || run.can_resume || run.user_paused) return;
     if(!s.work_finished && !run.finished_at) return;
     await api("/api/details/work/cleanup", { method:"POST", json:{} });
   }catch(err){ /* old backend / offline — nothing to clean */ }
