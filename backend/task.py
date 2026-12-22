@@ -399,7 +399,7 @@ def _fresh_run_state() -> dict[str, Any]:
         "wait_message": "", "error": "", "user_paused": False,
         "stop_requested": False, "can_resume": False,
         "resume_row": None, "resume_step": None, "resume_step_label": "",
-        "accounts": [], "rotation_note": "",
+        "accounts": [], "account_ids": [], "rotation_note": "",
     }
 
 
@@ -1090,7 +1090,8 @@ def session_path_for(account: dict[str, Any]) -> Path:
     return SESSIONS_DIR / str(account.get("session") or account.get("id"))
 
 
-def public_account(account: dict[str, Any]) -> dict[str, Any]:
+def public_account(account: dict[str, Any],
+                   state: ModeState | None = None) -> dict[str, Any]:
     """Safe account info for the website — never the API hash/session."""
     return {
         "id": account.get("id"),
@@ -1101,11 +1102,13 @@ def public_account(account: dict[str, Any]) -> dict[str, Any]:
         "active": account.get("id") == accounts_store.get("active_id"),
         "needs_login": bool(account.get("needs_login")),
         "created": account.get("created", ""),
+        "selected": (account.get("id") in selected_account_ids(state)
+                     if state is not None else None),
     }
 
 
-def public_accounts() -> list[dict[str, Any]]:
-    return [public_account(a) for a in account_list()]
+def public_accounts(state: ModeState | None = None) -> list[dict[str, Any]]:
+    return [public_account(a, state) for a in account_list()]
 
 
 def sync_config_to_active() -> None:
@@ -1333,12 +1336,102 @@ def health() -> dict[str, Any]:
 
 
 def rotation_accounts() -> list[dict[str, Any]]:
-    """ALL logged-in accounts, in Switch-list order (Muhammad,
-    2026-12-18: automatic, no picker; however many are logged in,
-    all of them work — storage cap is 10)."""
+    """ALL logged-in accounts, in Switch-list order (storage cap 10)."""
     return [a for a in account_list()
             if a.get("api_id") and a.get("api_hash")
             and not a.get("needs_login")]
+
+
+# --------------------------------------------------------------------------- #
+# Per-website ID selection (Muhammad, 2026-12-22): same server and same
+# logins, but each website ticks which IDs work there. Stored in that
+# site's settings file, so it survives refresh/restart/cleanup.
+# Defaults keep the old behaviour until he changes anything:
+#   A-column site: ALL accounts (dynamic — a newly added ID joins).
+#   Details site: only the currently active account (dynamic until he
+#   ticks/unticks something, then his fixed selection).
+# "Select all" on the A site restores the dynamic all-IDs default;
+# on the details site it ticks every current ID (fixed selection).
+# --------------------------------------------------------------------------- #
+def selection_mode(state: ModeState) -> str:
+    mode = state.settings.get("selection_mode")
+    return mode if mode in ("all", "custom") else "default"
+
+
+def selected_account_ids(state: ModeState) -> list[str]:
+    """IDs ticked on this website, in Switch-list order."""
+    existing = [a["id"] for a in account_list() if a.get("id")]
+    mode = selection_mode(state)
+    if mode == "all" or (mode == "default" and state.name == "a"):
+        return existing
+    if mode == "default":  # details: active account only, as before
+        active = accounts_store.get("active_id")
+        return [active] if active in existing else []
+    wanted = state.settings.get("selected_account_ids") or []
+    return [i for i in existing if i in wanted]
+
+
+def selected_accounts(state: ModeState) -> list[dict[str, Any]]:
+    ids = set(selected_account_ids(state))
+    return [a for a in account_list() if a.get("id") in ids]
+
+
+def selection_info(state: ModeState) -> dict[str, Any]:
+    ids = selected_account_ids(state)
+    return {"mode": selection_mode(state), "selected_ids": ids,
+            "count": len(ids)}
+
+
+def account_label(account: dict[str, Any]) -> str:
+    return (account.get("name")
+            or (("@" + account["username"]) if account.get("username") else "")
+            or account.get("phone_masked") or account.get("id") or "account")
+
+
+def save_selection(payload: dict[str, Any],
+                   state: ModeState = A_STATE) -> dict[str, Any]:
+    """Tick/untick IDs for THIS website. Blocked while this site is
+    running; while paused it applies on Resume (rows of deselected
+    IDs are handed to the remaining selected IDs)."""
+    if state.run_state["running"]:
+        raise ApiError(status_code=400,
+                       detail="A run is active on this website — stop it "
+                              "first, then change the ID selection.")
+    if payload_bool(payload, "select_all", False):
+        if state.name == "a":
+            state.settings["selection_mode"] = "all"
+            state.settings.pop("selected_account_ids", None)
+        else:
+            state.settings["selection_mode"] = "custom"
+            state.settings["selected_account_ids"] = [
+                a["id"] for a in account_list() if a.get("id")]
+    else:
+        raw = payload.get("account_ids")
+        if not isinstance(raw, list):
+            raise ApiError(400, "Invalid ID selection.")
+        wanted = {str(i) for i in raw}
+        state.settings["selection_mode"] = "custom"
+        state.settings["selected_account_ids"] = [
+            a["id"] for a in account_list() if a.get("id") in wanted]
+    state.save_settings()
+    info = selection_info(state)
+    add_log(f"ID selection saved for this website: "
+            f"{info['count']} ID(s) selected.", state=state)
+    return {"ok": True, "selection": info,
+            "message": f"{info['count']} ID(s) selected for this website."}
+
+
+def busy_account_ids(state: ModeState) -> list[str]:
+    """IDs another website is using (running) or will use on Resume
+    (paused) — those cannot also work here at the same time."""
+    other = other_state(state)
+    if other.run_state["running"]:
+        ids = other.run_state.get("account_ids") or \
+            [a.get("id") for a in other.run_state.get("accounts", [])]
+        return [i for i in ids if i]
+    if other.resume_state:
+        return selected_account_ids(other)
+    return []
 
 
 def status(state: ModeState = A_STATE) -> dict[str, Any]:
@@ -1358,7 +1451,7 @@ def status(state: ModeState = A_STATE) -> dict[str, Any]:
             "name": account_name,
             "username": account_username,
             "active_account_id": accounts_store.get("active_id"),
-            "accounts": public_accounts(),
+            "accounts": public_accounts(state),
             "pending_login": bool(pending_login),
             "account": {
                 "id": (active or {}).get("id"),
@@ -1378,12 +1471,14 @@ def status(state: ModeState = A_STATE) -> dict[str, Any]:
         "successful_count": len(state.successful_rows) if state.name == "a" else 0,
         "successful_last": (state.successful_rows[-1].get("a_value", "")
                             if state.name == "a" and state.successful_rows else ""),
-        # The other website shares the same accounts/bot: only one
-        # run at a time across both.
+        "selection": selection_info(state),
+        # Both websites may run at once only with different IDs.
         "other_run": {
             "mode": other.name, "label": other.label,
             "running": other.run_state["running"],
             "can_resume": bool(other.resume_state),
+            "account_ids": busy_account_ids(state),
+            "selected_ids": selected_account_ids(other),
         },
     }
 
@@ -1990,7 +2085,7 @@ async def run_workflow(bot: str, steps: list[dict[str, Any]], has_header: bool,
     still sends "❌ Cancel" once, then the next row starts."""
     # Per-website state aliases: the A site behaves exactly as before;
     # the details site runs the same engine on its own isolated state
-    # with ONE (active) account and A/B/C/D steps, no Cancel/success/
+    # with its selected IDs and A/B/C/D steps, no Cancel/success/
     # smart-recovery outcome logic.
     run_state = state.run_state
     resume_state = state.resume_state
@@ -2008,18 +2103,15 @@ async def run_workflow(bot: str, steps: list[dict[str, Any]], has_header: bool,
     resuming = bool(resume)
 
     # --- which accounts work -------------------------------------------------
-    wanted_ids = account_ids or (resume or {}).get("account_ids") or \
-        [a["id"] for a in rotation_accounts()]
+    if account_ids is not None:
+        wanted_ids = account_ids
+    elif resume and resume.get("account_ids"):
+        wanted_ids = resume["account_ids"]
+    else:
+        wanted_ids = selected_account_ids(state)
     accounts = [a for a in (find_account(i) for i in wanted_ids)
                 if a and a.get("api_id") and a.get("api_hash")
                 and not a.get("needs_login")]
-    if not accounts:
-        if is_details:
-            active = active_account()
-            accounts = [active] if active and active.get("api_id") \
-                and active.get("api_hash") and not active.get("needs_login") else []
-        else:
-            accounts = rotation_accounts()
     if not accounts:
         run_state.update({"running": False, "error": "Not logged in to Telegram. Login first."})
         log("Run problem: no logged-in Telegram account.", "error")
@@ -2106,16 +2198,10 @@ async def run_workflow(bot: str, steps: list[dict[str, Any]], has_header: bool,
                 shared["next_row"] = len(rows)
 
     rotation_note = ""
-    if is_details and accounts:
-        who = accounts[0].get("name") or accounts[0].get("username") or \
-            accounts[0].get("phone_masked") or "active account"
-        rotation_note = (f"One account only: {who} (the active account). "
-                         "Switch account before Start to change it.")
-    elif len(accounts) == 1:
+    if len(accounts) == 1:
         rotation_note = (
-            "Only 1 Telegram account logged in — running with that "
-            "account. Login more accounts and all of them will work "
-            "in rotation."
+            f"1 ID selected on this website: {account_label(accounts[0])}. "
+            "Tick more IDs above to run them in rotation."
         )
 
     views: dict[str, dict[str, Any]] = {}
@@ -2146,6 +2232,7 @@ async def run_workflow(bot: str, steps: list[dict[str, Any]], has_header: bool,
         "user_paused": False,
         "state.stop_requested": False,
         "accounts": list(views.values()),
+        "account_ids": [a["id"] for a in accounts],
         "rotation_note": rotation_note,
     })
     if not resuming:
@@ -2188,6 +2275,7 @@ async def run_workflow(bot: str, steps: list[dict[str, Any]], has_header: bool,
         run_state["wait_remaining"] = (
             min(v["wait_remaining"] for v in waiting) if waiting else 0)
         run_state["accounts"] = list(views.values())
+        run_state["account_ids"] = [a["id"] for a in accounts]
 
     def step_label_for(step_index: int, step: dict[str, Any]) -> str:
         if step["type"] == "button":
@@ -2982,22 +3070,25 @@ async def run_workflow(bot: str, steps: list[dict[str, Any]], has_header: bool,
         state.run_context.update({"row": None, "step": None, "a_submitted_row": None})
         run_contexts.clear()
 
+_start_lock: asyncio.Lock | None = None
+
+
 async def start_run(payload: dict[str, Any],
                     state: ModeState = A_STATE) -> dict[str, Any]:
+    global run_task, stop_requested, telegram_state, _start_lock
+    # Serialize starts so two websites cannot both pass the ID-overlap
+    # check at the same moment.
+    if _start_lock is None:
+        _start_lock = asyncio.Lock()
+    async with _start_lock:
+        return await _start_run_locked(payload, state)
+
+
+async def _start_run_locked(payload: dict[str, Any],
+                            state: ModeState) -> dict[str, Any]:
     global run_task, stop_requested, telegram_state
     if state.run_state["running"]:
         raise ApiError(status_code=400, detail="A run is already active.")
-    other = other_state(state)
-    if other.run_state["running"]:
-        raise ApiError(
-            status_code=400,
-            detail=f"The {other.label} is running — stop or finish it "
-                   "first. Only one run at a time.")
-    if other.resume_state:
-        raise ApiError(
-            status_code=400,
-            detail=f"The {other.label} is paused mid-work — resume and "
-                   "finish it first. Only one run at a time.")
     bot = payload_str(payload, "bot").strip()
     has_header = False
     reply_wait = payload.get("reply_wait", 5)
@@ -3023,35 +3114,34 @@ async def start_run(payload: dict[str, Any],
             state.pending_cancel_rows.clear()
             add_log("Saved pause position no longer matches the file — "
                     "starting from the beginning.", "warning", state=state)
-    if state.name == "details":
-        # ONE Telegram account only (Muhammad, 2026-12-18): the
-        # currently active/selected account is the single worker.
-        active = active_account()
-        candidates = [active] if active and active.get("api_id") \
-            and active.get("api_hash") and not active.get("needs_login") else []
-        if not candidates:
-            raise ApiError(
-                status_code=400,
-                detail="The active account needs login — login or switch "
-                       "to a logged-in account first.")
-    elif resume and resume.get("account_ids"):
-        # ALL logged-in accounts in Switch-list order work in rotation
-        # (on Resume, the accounts that were working keep their rows,
-        # and any other logged-in account joins in too).
-        candidates = [a for a in (find_account(i) for i in resume["account_ids"])
-                      if a and a.get("api_id") and a.get("api_hash")
-                      and not a.get("needs_login")]
-        for account in rotation_accounts():
-            if account not in candidates:
-                candidates.append(account)
-    else:
-        candidates = rotation_accounts()
+    # Workers = exactly the IDs ticked on THIS website.
+    candidates = selected_accounts(state)
     if not candidates:
-        raise ApiError(status_code=400, detail="Not logged in to Telegram. Login first.")
-    # Verify each worker account is really authorized; drop any that
-    # are not (their saved row is handed to another account).
+        raise ApiError(
+            status_code=400,
+            detail="No ID selected on this website — tick at least one "
+                   "ID above, then press Start.")
+    # Both websites may run at once only with different IDs.
+    other = other_state(state)
+    busy = set(busy_account_ids(state))
+    overlap = [a for a in candidates if a["id"] in busy]
+    if overlap:
+        names = ", ".join(account_label(a) for a in overlap)
+        doing = "is running" if other.run_state["running"] else "is paused mid-work"
+        raise ApiError(
+            status_code=400,
+            detail=f"Cannot start: {names} — this ID is already used by "
+                   f"the {other.label}, which {doing}. Untick it here or "
+                   f"finish that work first. Both websites can run at "
+                   f"the same time only with different IDs.")
+    # Verify each selected account is really authorized; drop any that
+    # are not (their saved row is handed to another selected account).
     authorized_accounts: list[dict[str, Any]] = []
     for account in candidates:
+        if not account.get("api_id") or not account.get("api_hash"):
+            add_log(f"Account {account_label(account)} has no login saved "
+                    "— left out of the rotation.", "warning", state=state)
+            continue
         try:
             tg = await get_client_for_account(account)
             if await tg.is_user_authorized():
@@ -3062,15 +3152,18 @@ async def start_run(payload: dict[str, Any],
             else:
                 account["needs_login"] = True
                 save_accounts()
-                add_log(f"Account {account.get('name') or account.get('phone_masked')} "
+                add_log(f"Account {account_label(account)} "
                         "needs login again — left out of the rotation.",
                         "warning", state=state)
         except Exception as exc:
-            add_log(f"Account {account.get('name') or account.get('phone_masked')} "
+            add_log(f"Account {account_label(account)} "
                     f"could not connect ({exc}) — left out of the rotation.",
                     "warning", state=state)
     if not authorized_accounts:
-        raise ApiError(status_code=400, detail="Not logged in to Telegram. Login first.")
+        raise ApiError(
+            status_code=400,
+            detail="None of the selected IDs is logged in — login or "
+                   "tick a logged-in ID first.")
     telegram_state = "authorized"
     state.settings.update({"bot": bot, "steps": steps, "has_header": has_header})
     state.save_settings()
@@ -3078,6 +3171,7 @@ async def start_run(payload: dict[str, Any],
     if state is A_STATE:
         stop_requested = False
     clear_work_finished_flag(state)  # new work — refresh must keep it
+    state.run_state["account_ids"] = [a["id"] for a in authorized_accounts]
     state.run_task = asyncio.create_task(
         run_workflow(bot, steps, has_header,
                      max(0.0, min(float(reply_wait), 300)),
@@ -3087,24 +3181,16 @@ async def start_run(payload: dict[str, Any],
     )
     if state is A_STATE:
         run_task = state.run_task
+    n = len(authorized_accounts)
     if resume:
-        message = ("Resuming — continuing from the exact spot."
-                   if state.name == "details" else
-                   "Resuming — every account continues from its exact spot.")
-    elif state.name == "details":
-        who = (authorized_accounts[0].get("name")
-               or authorized_accounts[0].get("username")
-               or authorized_accounts[0].get("phone_masked")
-               or "the active account")
-        message = f"Started — working with one account only: {who}."
-    elif len(authorized_accounts) == 1:
-        message = ("Started with 1 account. Login more accounts and "
-                   "all of them will work in rotation.")
+        message = (f"Resuming with {n} selected ID(s) — continuing "
+                   "from the exact spot.")
+    elif n == 1:
+        message = (f"Started — 1 ID selected: "
+                   f"{account_label(authorized_accounts[0])}.")
     else:
-        message = (f"Started — all {len(authorized_accounts)} logged-in "
-                   f"accounts working in rotation.")
+        message = f"Started — {n} selected IDs working in rotation."
     return {"ok": True, "message": message, "run": state.run_state}
-
 
 def stop_run(state: ModeState = A_STATE) -> dict[str, Any]:
     global stop_requested
@@ -3351,6 +3437,8 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_json(200, run_on_telegram_loop(cancel_add_account(self.read_json()), timeout=60))
             elif self.command == "POST" and path == "/api/accounts/switch":
                 self.send_json(200, run_on_telegram_loop(switch_account(self.read_json()), timeout=60))
+            elif self.command == "POST" and path == "/api/accounts/selection":
+                self.send_json(200, save_selection(self.read_json(), state))
             elif self.command == "POST" and path == "/api/accounts/logout":
                 self.send_json(200, run_on_telegram_loop(logout(self.read_json()), timeout=60))
             elif self.command == "POST" and path == "/api/upload":
@@ -3395,7 +3483,7 @@ class Handler(BaseHTTPRequestHandler):
                 "/api/telegram/logout", "/api/telegram/avatar",
                 "/api/accounts/add/start", "/api/accounts/add/verify",
                 "/api/accounts/add/cancel", "/api/accounts/switch",
-                "/api/accounts/logout",
+                "/api/accounts/logout", "/api/accounts/selection",
                 "/api/upload", "/api/run",
                 "/api/run/stop", "/api/dataset/delete",
                 "/api/approved/download.xlsx", "/api/approved/clear",

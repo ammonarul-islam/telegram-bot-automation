@@ -90,6 +90,13 @@
   .active-badge{color:#4ade80;font-size:13px;font-weight:800;white-space:nowrap}
   .account-logout{background:transparent;border:1px solid #dc2626;color:#fca5a5;padding:8px 10px;min-height:40px;font-size:13px;flex:0 0 auto}
   .add-account{width:100%;margin-top:4px}
+  .id-select-head{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-bottom:8px}
+  .id-select-head .count{font-weight:800;font-size:15px}
+  .id-select-btns{display:flex;gap:8px}
+  .id-select-btns button{padding:8px 12px;min-height:40px;font-size:13px}
+  .id-item{display:flex;gap:12px;align-items:center;background:#0f172a;border:1px solid #334155;border-radius:12px;padding:10px 12px;margin-bottom:8px;cursor:pointer}
+  .id-item input{width:24px;height:24px;accent-color:#16a34a;flex:0 0 auto}
+  .id-item .account-info{flex:1 1 auto;min-width:0}
 </style>
 </head>
 <body>
@@ -195,8 +202,21 @@
     <p class="hint" id="saveInfo">Button names auto-save in this browser.</p>
   </div>
 
+  <div class="card" id="idSelectCard">
+    <h2>4. Select IDs for This Website</h2>
+    <div class="id-select-head">
+      <span class="count" id="idSelectCount">0 IDs selected</span>
+      <span class="id-select-btns">
+        <button class="ghost" id="idSelectAll" type="button">Select all</button>
+        <button class="ghost" id="idSelectClear" type="button">Clear</button>
+      </span>
+    </div>
+    <div id="idSelectList"><p class="hint">Login to Telegram first.</p></div>
+    <p class="hint" id="idSelectHint">Only ticked IDs will work on this website.</p>
+  </div>
+
   <div class="card">
-    <h2>4. Run</h2>
+    <h2>5. Run</h2>
     <div class="run-grid">
       <button class="green span3" id="runBtn">▶ Start</button>
       <button class="danger span3" id="stopBtn" disabled>■ Stop</button>
@@ -204,7 +224,7 @@
       <button class="download span6" id="downloadApproved" disabled>⬇ Download Excel — 0 approved</button>
     </div>
     <p class="hint warn" id="runWarn"></p>
-    <p class="hint" id="runHint">All logged-in accounts work in rotation — when the bot tells one to wait, the others keep working. If the bot replies unexpectedly, the site sends /start and restarts that row (max 2 tries). Stop pauses every account — Start resumes each from its exact spot. After work finishes, refresh the page to delete the work data — login and button texts stay.</p>
+    <p class="hint" id="runHint">Ticked IDs above work in rotation — when the bot tells one to wait, the others keep working. If the bot replies unexpectedly, the site sends /start and restarts that row (max 2 tries). Stop pauses every account — Start resumes each from its exact spot. Both websites can run at the same time only with different IDs. After work finishes, refresh the page to delete the work data — login, button texts and ID selection stay.</p>
   </div>
 
   <div class="card live">
@@ -249,6 +269,12 @@ let activeAccountId = null;
 let addMode = false;
 let reloginAccountId = null;
 let runActive = false;
+let selectedIds = [];
+let selectionMode = "default";
+let otherBusyIds = [];
+let otherLabel = "other website";
+let ownRunning = false;
+let ownPaused = false;
 let lastLogId = 0;
 let logLines = [];
 
@@ -469,6 +495,64 @@ function renderTelegram(t){
     img.src = API_BASE + "/api/telegram/avatar?v=" + encodeURIComponent(key);
   }
 }
+/* ---------- per-website ID selection ---------- */
+let idSelectKey = "";
+function renderIdSelection(){
+  const count = selectedIds.length;
+  $("idSelectCount").textContent = count + (count === 1 ? " ID selected" : " IDs selected");
+  const key = JSON.stringify(accounts) + "|" + selectedIds.join(",") + "|" + ownRunning + "|" + ownPaused;
+  if(key === idSelectKey && $("idSelectList").innerHTML) return;
+  idSelectKey = key;
+  $("idSelectAll").disabled = ownRunning || !accounts.length;
+  $("idSelectClear").disabled = ownRunning || !accounts.length;
+  $("idSelectHint").textContent = ownRunning
+    ? "A run is active — stop it first, then change the ID selection."
+    : ownPaused
+      ? "Paused — tick/untick IDs now and Resume will use the new selection."
+      : "Only ticked IDs will work on this website.";
+  $("idSelectList").innerHTML = accounts.map(a => {
+    const name = a.name || a.phone_masked || "Telegram account";
+    const sub = [a.username ? "@" + a.username : "", a.name ? a.phone_masked : "",
+                 a.needs_login ? "needs login" : ""].filter(Boolean).join("  \u2022  ");
+    const letter = esc((a.name || a.username || "T").trim().charAt(0).toUpperCase() || "T");
+    const checked = selectedIds.includes(a.id) ? "checked" : "";
+    return `<label class="id-item">
+      <input type="checkbox" data-idselect="${esc(a.id)}" ${checked} ${ownRunning ? "disabled" : ""}>
+      <div class="account-avatar">${letter}</div>
+      <div class="account-info">
+        <div class="account-name">${esc(name)}</div>
+        <div class="account-sub">${esc(sub)}</div>
+      </div>
+      ${a.active ? '<span class="active-badge">\u2713 Active</span>' : ""}
+    </label>`;
+  }).join("") || '<p class="hint">Login to Telegram first.</p>';
+  document.querySelectorAll("[data-idselect]").forEach(box =>
+    box.addEventListener("change", () => {
+      const id = box.dataset.idselect;
+      const next = box.checked
+        ? accounts.map(a => a.id).filter(x => x === id || selectedIds.includes(x))
+        : selectedIds.filter(x => x !== id);
+      saveIdSelection({ account_ids: next });
+    }));
+}
+async function saveIdSelection(payload){
+  try{
+    const data = await api("/api/accounts/selection",
+      { method:"POST", json:payload });
+    if(data.selection){
+      selectedIds = data.selection.selected_ids || [];
+      selectionMode = data.selection.mode || selectionMode;
+    }
+    idSelectKey = "";
+    renderIdSelection();
+    refreshStatus();
+  }catch(err){
+    pushLog(err.message); alert(err.message);
+    idSelectKey = ""; refreshStatus();
+  }
+}
+$("idSelectAll").addEventListener("click", () => saveIdSelection({ select_all:true }));
+$("idSelectClear").addEventListener("click", () => saveIdSelection({ account_ids:[] }));
 let accountListKey = "";
 function renderAccountList(){
   const key = JSON.stringify(accounts) + "|" + runActive;
@@ -574,6 +658,7 @@ function validateBeforeRun(){
   if(!$("btn2").value.trim()) problems.push("Button 2 name is empty.");
   if(!$("btn3").value.trim()) problems.push("Button 3 name is empty.");
   if(!dataset || !dataset.filename || !dataset.total_rows) problems.push("Upload an Excel/CSV file first.");
+  if(!selectedIds.length) problems.push("No ID selected — tick at least one ID above.");
   return problems;
 }
 $("runBtn").addEventListener("click", async () => {
@@ -634,9 +719,18 @@ function renderLive(s){
   const running = !!run.running;
   const other = s.other_run || {};
   runActive = running || !!other.running;
+  ownRunning = running;
+  ownPaused = !running && !!(run.can_resume || run.user_paused);
+  if(s.selection){
+    selectedIds = s.selection.selected_ids || [];
+    selectionMode = s.selection.mode || selectionMode;
+  }
+  otherBusyIds = other.account_ids || [];
+  otherLabel = other.label || "other website";
+  renderIdSelection();
   $("deleteFile").disabled = running || !(dataset && dataset.filename);
-  $("switchBtn").disabled = running;
-  $("logoutProfile").disabled = running;
+  $("switchBtn").disabled = runActive;
+  $("logoutProfile").disabled = runActive;
   if($("switcherModal").classList.contains("show")) renderAccountList();
   const paused = running && !!run.paused;
   const userPaused = !running && !!run.user_paused;
@@ -649,11 +743,18 @@ function renderLive(s){
     banner.textContent = "";
     banner.className = "paused-banner";
   }
-  $("runBtn").disabled = running || !!other.running || !!other.can_resume;
-  if(!running && (other.running || other.can_resume)){
-    $("runWarn").textContent = "⚠ The " + (other.label || "other website") +
-      (other.running ? " is running" : " is paused mid-work") +
-      " — finish it first. Only one run at a time.";
+  const overlapIds = selectedIds.filter(id => otherBusyIds.includes(id));
+  $("runBtn").disabled = running || !selectedIds.length || overlapIds.length > 0;
+  if(!running && overlapIds.length){
+    const names = overlapIds.map(id => {
+      const a = accounts.find(x => x.id === id);
+      return a ? (a.name || (a.username ? "@" + a.username : "") || a.phone_masked || id) : id;
+    }).join(", ");
+    $("runWarn").textContent = "⚠ " + names + " — this ID is already used by the " +
+      otherLabel + ", which " + (other.running ? "is running" : "is paused mid-work") +
+      ". Untick it here or finish that work first. Both websites can run at the same time only with different IDs.";
+  }else if(!running && !selectedIds.length && accounts.length){
+    $("runWarn").textContent = "⚠ No ID selected — tick at least one ID above.";
   }
   $("runBtn").textContent = running ? "▶ Running…" : userPaused ? "▶ Resume" : "▶ Start";
   $("stopBtn").disabled = !running || !!run.stop_requested;
