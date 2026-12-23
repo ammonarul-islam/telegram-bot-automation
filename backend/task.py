@@ -431,6 +431,10 @@ class ModeState:
         self.dataset: dict[str, Any] = read_json(dataset_file, {}) or {}
         self.results: list[dict[str, Any]] = []      # memory only
         self.approved: list[dict[str, Any]] = []     # memory only
+        # Details site only: rejected rows (already-used during the
+        # run; not-approved finalised when the approval wait ends).
+        self.rejected: list[dict[str, Any]] = []     # memory only
+        self.rejected_final = False
         self.successful_rows: list[dict[str, Any]] = []   # A site only
         self.pending_cancel_rows: list[dict[str, Any]] = []  # A site only
         self.invalid_cancel_keys: set[str] = set()          # A site only
@@ -754,6 +758,98 @@ def approval_wait_target(rows: list[list[Any]]) -> str:
     return ""
 
 
+def record_rejected(username: Any, row: Any = None,
+                    reason: str = "already used",
+                    state: ModeState = DETAILS_STATE) -> dict[str, Any] | None:
+    """Keep a known rejected row's column A text (details site,
+    memory only, once per username). Approved usernames never count
+    as rejected."""
+    if state.name != "details":
+        return None
+    text = str(username or "").strip()
+    norm = normalize_username(text)
+    if not norm:
+        return None
+    if any(normalize_username(e.get("username")) == norm
+           for e in state.approved):
+        return None
+    if any(normalize_username(e.get("username")) == norm
+           for e in state.rejected):
+        return None
+    entry = {"username": text, "row": row, "reason": reason}
+    state.rejected.append(entry)
+    add_log(f"❌ Rejected: {text} ({reason}) — "
+            f"{len(state.rejected)} rejected so far.", state=state)
+    return entry
+
+
+def finalize_rejected(rows: list[list[Any]],
+                      state: ModeState = DETAILS_STATE) -> int:
+    """Final rejected list when the approval wait ends (details
+    site): every submitted column A username that never got
+    approved — already-used rows included — in file order, deduped,
+    approved usernames excluded. Returns the rejected count."""
+    if state.name != "details":
+        return 0
+    approved_norms = {normalize_username(e.get("username"))
+                      for e in state.approved}
+    known = {normalize_username(e.get("username")): e
+             for e in state.rejected}
+    final: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for index, row in enumerate(rows):
+        if not row or not str(row[0]).strip():
+            continue
+        text = str(row[0]).strip()
+        norm = normalize_username(text)
+        if norm in seen or norm in approved_norms:
+            continue
+        seen.add(norm)
+        entry = known.get(norm) or {
+            "username": text, "row": index + 1,
+            "reason": "not approved"}
+        entry = dict(entry)
+        entry["username"] = text
+        entry["row"] = index + 1
+        final.append(entry)
+    state.rejected[:] = final
+    state.rejected_final = True
+    add_log(f"❌ Rejected: {len(final)} row(s) did not get approval "
+            "— download the rejected list before refreshing the page.",
+            state=state)
+    return len(final)
+
+
+def clear_rejected(state: ModeState = DETAILS_STATE) -> int:
+    count = len(state.rejected)
+    state.rejected.clear()
+    state.rejected_final = False
+    return count
+
+
+def build_rejected_xlsx(state: ModeState = DETAILS_STATE) -> tuple[bytes, str, str]:
+    """Excel file with only the rejected column A usernames."""
+    if state.name != "details" or not state.rejected:
+        raise ApiError(400, "No rejected usernames yet.")
+    from openpyxl import Workbook
+
+    workbook = Workbook()
+    sheet = workbook.active
+    sheet.title = "Rejected"
+    sheet.append(["Username"])
+    for entry in state.rejected:
+        sheet.append([entry.get("username", "")])
+    sheet.column_dimensions["A"].width = 28
+    buffer = io.BytesIO()
+    workbook.save(buffer)
+    stamp = datetime.now().astimezone().strftime("%Y-%m-%d")
+    return (
+        buffer.getvalue(),
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        f"rejected-{stamp}.xlsx",
+    )
+
+
 def record_approved(text: str, row: Any = None,
                     message_id: Any = None,
                     state: ModeState = A_STATE,
@@ -779,6 +875,11 @@ def record_approved(text: str, row: Any = None,
         "_key": key,
     }
     state.approved.append(entry)
+    if state.name == "details" and state.rejected:
+        norm = normalize_username(parsed["username"])
+        state.rejected[:] = [
+            e for e in state.rejected
+            if normalize_username(e.get("username")) != norm]
     add_log(f"✅ Approved: {parsed['username']}"
             + (f" ({parsed['amount']})" if parsed["amount"] else ""),
             state=state)
@@ -1500,6 +1601,13 @@ def status(state: ModeState = A_STATE) -> dict[str, Any]:
         "approved_usernames": (
             [e.get("username", "") for e in state.approved]
             if state.name == "details" else []),
+        # Details site rejected list: column A usernames only.
+        "rejected_count": len(state.rejected) if state.name == "details" else 0,
+        "rejected_usernames": (
+            [e.get("username", "") for e in state.rejected]
+            if state.name == "details" else []),
+        "rejected_final": bool(state.rejected_final)
+            if state.name == "details" else False,
         "successful_count": len(state.successful_rows) if state.name == "a" else 0,
         "successful_last": (state.successful_rows[-1].get("a_value", "")
                             if state.name == "a" and state.successful_rows else ""),
@@ -1977,6 +2085,8 @@ def upload(name: str, raw: bytes, has_header: bool = False,
         clear_successful_rows()  # new file = new work
         state.pending_cancel_rows.clear()
         state.invalid_cancel_keys.clear()
+    if state.name == "details":
+        clear_rejected(state)  # new file = new work
     clear_work_finished_flag(state)  # new file = new work; refresh keeps it
     state.settings["has_header"] = has_header
     state.save_settings()
@@ -2010,6 +2120,8 @@ def delete_dataset(state: ModeState = A_STATE) -> dict[str, Any]:
         state.pending_cancel_rows.clear()
         state.invalid_cancel_keys.clear()
     clear_resume(state)
+    if state.name == "details":
+        clear_rejected(state)
     state.run_state.update({"sent": 0, "total_rows": 0, "total_messages": 0,
                             "current_row": None, "current_step": None,
                             "current_step_label": "", "finished_at": None,
@@ -2064,6 +2176,7 @@ def cleanup_work_data(state: ModeState = A_STATE) -> dict[str, Any]:
         pass
     clear_resume(state)
     state.approved.clear()
+    clear_rejected(state)
     state.successful_rows.clear()
     state.pending_cancel_rows.clear()
     state.invalid_cancel_keys.clear()
@@ -2883,6 +2996,10 @@ async def run_workflow(bot: str, steps: list[dict[str, Any]], has_header: bool,
                 if outcome == "skip_row":
                     log(f"[{self.label}] Bot: login already used — "
                             f"skipping row {row_index}.", "warning")
+                    if is_details:
+                        record_rejected(
+                            row[0] if row else "", row=row_index,
+                            reason="already used", state=state)
                     worker_positions[self.id] = None
                     persist()
                     return "skip_row"
@@ -3092,6 +3209,7 @@ async def run_workflow(bot: str, steps: list[dict[str, Any]], has_header: bool,
                     normalize_username(e.get("username")) == target_norm
                     for e in state.approved)
                 if already:
+                    finalize_rejected(rows, state)
                     log(f"All rows finished and the last username "
                         f"({target}) is already approved — all "
                         f"{len(state.approved)} approved username(s) "
@@ -3174,6 +3292,7 @@ async def run_workflow(bot: str, steps: list[dict[str, Any]], has_header: bool,
                             "current_step_label": "",
                         })
                         sync_global_view()
+                    finalize_rejected(rows, state)
                     if target_arrived:
                         log(f"Last username ({target}) approved — all "
                             f"approvals have come. "
@@ -3185,6 +3304,11 @@ async def run_workflow(bot: str, steps: list[dict[str, Any]], has_header: bool,
                             f"{len(state.approved)} approved "
                             "username(s) so far — download them "
                             "before refreshing the page.")
+            if is_details and not state.rejected_final:
+                # Clean finish without a wait (e.g. Stop pressed just
+                # as the last row finished): finalise with the
+                # approvals received so far.
+                finalize_rejected(rows, state)
             mark_work_finished(state)
             log("All rows finished. Refresh the page to delete the "
                     "work data — login and button texts will stay.")
@@ -3324,6 +3448,8 @@ async def _start_run_locked(payload: dict[str, Any],
     if state is A_STATE:
         stop_requested = False
     clear_work_finished_flag(state)  # new work — refresh must keep it
+    if state.name == "details" and not resume:
+        clear_rejected(state)
     state.run_state["account_ids"] = [a["id"] for a in authorized_accounts]
     state.run_task = asyncio.create_task(
         run_workflow(bot, steps, has_header,
@@ -3622,6 +3748,17 @@ class Handler(BaseHTTPRequestHandler):
                 # late approvals join it and a final download has all.
                 if not state.run_state.get("approval_wait"):
                     clear_approved(state)
+            elif self.command == "GET" and path == "/api/rejected/download.xlsx" \
+                    and state is DETAILS_STATE:
+                body, content_type, filename = build_rejected_xlsx(state)
+                self.send_bytes(
+                    200, body, content_type,
+                    {"Content-Disposition": f'attachment; filename="{filename}"'},
+                )
+                # While running/waiting keep the list — the final
+                # rejected list is rebuilt when the wait ends.
+                if not state.run_state["running"]:
+                    clear_rejected(state)
             elif self.command == "GET" and path == "/api/successful/download.xlsx" \
                     and state is A_STATE:
                 body, content_type, filename = build_successful_xlsx()
@@ -3650,7 +3787,7 @@ class Handler(BaseHTTPRequestHandler):
                 "/api/upload", "/api/run",
                 "/api/run/stop", "/api/dataset/delete",
                 "/api/approved/download.xlsx", "/api/approved/clear",
-                "/api/successful/download.xlsx",
+                "/api/successful/download.xlsx", "/api/rejected/download.xlsx",
                 "/api/work/cleanup",
             }:
                 raise ApiError(405, "Method not allowed here.")
