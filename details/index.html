@@ -4,364 +4,181 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Details Submit — Telegram Bot Automation</title>
-<style>
-  :root{
-    --bg:#0b1220; --card:#131c2e; --card2:#0e1626; --line:#22304a; --line2:#2c3d5c;
-    --text:#e8eef7; --muted:#93a4bd; --accent:#22c55e; --accent2:#2dd4bf;
-    --blue:#3b82f6; --amber:#fbbf24; --red:#f87171; --radius:18px;
-  }
-  *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
-  html{scroll-behavior:smooth}
-  body{font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;margin:0;color:var(--text);overflow-x:hidden;
-    background:radial-gradient(900px 420px at 85% -120px,rgba(45,212,191,.16),transparent 60%),
-               radial-gradient(700px 380px at -10% 0,rgba(59,130,246,.14),transparent 55%),var(--bg)}
-  main{max-width:860px;width:100%;margin:0 auto;padding:22px 14px 44px}
-  .page-head{display:flex;align-items:center;justify-content:space-between;gap:12px;margin:2px 2px 16px}
-  h1{font-size:23px;font-weight:800;letter-spacing:-.02em;margin:0;line-height:1.2}
-  .page-sub{color:var(--muted);font-size:13px;margin:3px 0 0}
-  .site-badge{flex:0 0 auto;font-weight:800;font-size:14px;letter-spacing:.06em;color:#06281a;
-    background:linear-gradient(135deg,var(--accent2),var(--accent));border-radius:999px;padding:7px 14px;
-    box-shadow:0 6px 18px rgba(34,197,94,.35)}
-  h2{font-size:15px;font-weight:800;letter-spacing:.02em;margin:0 0 14px;display:flex;align-items:center;gap:9px}
-  h2::after{content:"";flex:1;height:1px;background:linear-gradient(90deg,var(--line2),transparent)}
-  .card{background:linear-gradient(180deg,rgba(255,255,255,.025),transparent 55%),var(--card);
-    border:1px solid var(--line);border-radius:var(--radius);padding:16px;margin-bottom:12px;
-    max-width:100%;min-width:0;overflow:hidden;box-shadow:0 10px 28px rgba(0,0,0,.28)}
-  .card.live{border-color:rgba(34,197,94,.55);box-shadow:0 10px 28px rgba(0,0,0,.28),0 0 0 1px rgba(34,197,94,.15)}
-  label{display:block;font-size:12.5px;font-weight:700;letter-spacing:.04em;text-transform:uppercase;color:var(--muted);margin:0 0 6px}
-  input[type=text],input[type=number],input[type=password]{width:100%;background:var(--card2);color:var(--text);
-    border:1px solid var(--line2);border-radius:12px;padding:12px 13px;font-size:16px;outline:none;transition:border-color .15s,box-shadow .15s}
-  input[type=text]:focus,input[type=number]:focus,input[type=password]:focus{border-color:var(--accent);box-shadow:0 0 0 3px rgba(34,197,94,.22)}
-  input::placeholder{color:#5b6d88}
-  input[type=file]{width:100%;background:var(--card2);color:var(--muted);border:1.5px dashed var(--line2);
-    border-radius:12px;padding:13px;font-size:14px}
-  input[type=file]::file-selector-button{background:linear-gradient(135deg,var(--blue),#2563eb);color:#fff;border:0;
-    border-radius:9px;padding:9px 14px;margin-right:10px;font-weight:700;cursor:pointer}
-  button{border:0;border-radius:12px;padding:12px 16px;min-height:48px;font-size:15px;font-weight:700;cursor:pointer;
-    background:linear-gradient(135deg,var(--blue),#2563eb);color:#fff;transition:transform .08s,filter .15s,opacity .15s}
-  button:hover:not(:disabled){filter:brightness(1.08)}
-  button:active:not(:disabled){transform:scale(.98)}
-  button:disabled{opacity:.38;cursor:not-allowed;filter:grayscale(.4)}
-  .green{background:linear-gradient(135deg,#2ee06f,#16a34a);box-shadow:0 8px 20px rgba(34,197,94,.30)}
-  .ghost{background:#1d2a42;border:1px solid var(--line2);color:var(--text)}
-  .danger{background:linear-gradient(135deg,#ef4444,#b91c1c)}
-  .run-grid{display:grid;grid-template-columns:repeat(6,1fr);gap:9px}
-  .run-grid button{width:100%;height:100%;min-height:54px;padding:12px 6px;font-size:16px;font-weight:800;line-height:1.25;white-space:normal}
-  .run-grid .span3{grid-column:span 3}
-  .run-grid .span2{grid-column:span 2;font-size:15px}
-  .run-grid .span6{grid-column:span 6}
-  .run-grid .download{background:#16233a;border:1px solid var(--line2);color:#cfe3ff;font-size:14.5px;min-height:50px}
-  .run-grid .clear{background:transparent;border:1px solid var(--line2);color:var(--muted)}
-  .delete-file{background:transparent;border:1px solid rgba(248,113,113,.55);color:var(--red);margin-top:10px;min-height:44px}
-  .delete-file:active{background:rgba(239,68,68,.14)}
-  .row{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
-  .grid{display:grid;grid-template-columns:1fr 1fr;gap:12px}
-  @media(max-width:640px){.grid{grid-template-columns:1fr}}
-  .hint{font-size:13px;color:var(--muted);line-height:1.6;margin-top:7px}
-  .warn{color:var(--amber)}
-  pre{background:#070d18;border:1px solid var(--line);border-radius:14px;padding:13px 14px;white-space:pre-wrap;
-    word-break:break-word;overflow-wrap:anywhere;line-height:1.65;min-height:70px;max-height:400px;overflow:auto;
-    max-width:100%;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12.5px;color:#c9d6ea}
-  /* ---- Excel preview table ---- */
-  #preview{max-width:100%;overflow:auto;-webkit-overflow-scrolling:touch;border:1px solid var(--line);
-    border-radius:14px;margin-top:10px;background:var(--card2);max-height:264px}
-  #preview:empty{border:0;margin-top:0}
-  table{border-collapse:separate;border-spacing:0;width:max-content;min-width:100%;font-size:13px}
-  th,td{padding:9px 12px;text-align:left;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:190px;
-    border-bottom:1px solid rgba(44,61,92,.55)}
-  thead th{position:sticky;top:0;z-index:2;background:#18263f;color:#a9c6f5;font-size:11.5px;font-weight:800;
-    letter-spacing:.07em;text-transform:uppercase;border-bottom:2px solid var(--line2)}
-  tbody tr:nth-child(even) td{background:rgba(255,255,255,.028)}
-  tbody tr:last-child td{border-bottom:0}
-  td.rownum,th.rownum{color:#637691;font-weight:700;text-align:right;width:44px;max-width:44px;
-    position:sticky;left:0;background:#101b2e;z-index:1}
-  thead th.rownum{z-index:3;background:#18263f}
-  tbody tr:nth-child(even) td.rownum{background:#13203a}
-  .status{font-size:15px;line-height:1.65}
-  .flow{display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin:10px 0}
-  .chip{background:var(--card2);border:1px solid var(--line2);border-radius:999px;padding:6px 12px;font-size:13px;font-weight:600}
-  .chip.excel{border-color:rgba(34,197,94,.6);color:#86efac;background:rgba(34,197,94,.08)}
-  .arrow{color:#5b6d88;font-size:13px}
-  /* ---- live panel ---- */
-  .live-grid{display:grid;grid-template-columns:1fr 1fr;gap:9px}
-  .live-box{background:var(--card2);border:1px solid var(--line);border-radius:14px;padding:11px 13px;min-height:66px;min-width:0}
-  .live-box .k{font-size:11px;font-weight:800;letter-spacing:.07em;text-transform:uppercase;color:var(--muted);margin-bottom:4px}
-  .live-box .v{font-size:17px;font-weight:800;line-height:1.4;word-break:break-word}
-  .live-box .v.small{font-size:14px;font-weight:500}
-  .account-live{display:flex;flex-direction:column;gap:8px;margin:10px 0}
-  .account-live:empty{margin:0}
-  .account-row{display:flex;align-items:center;gap:9px;flex-wrap:wrap;background:var(--card2);
-    border:1px solid var(--line);border-radius:14px;padding:10px 13px;font-size:14px;line-height:1.45}
-  .account-row .who{font-weight:800}
-  .account-row .where{color:var(--muted);font-size:13px}
-  .pill{margin-left:auto;flex:0 0 auto;font-size:11.5px;font-weight:800;letter-spacing:.03em;
-    border-radius:999px;padding:4px 10px;border:1px solid var(--line2);color:var(--muted);white-space:nowrap}
-  .pill.working{color:#86efac;border-color:rgba(34,197,94,.55);background:rgba(34,197,94,.10)}
-  .pill.waiting{color:#fde68a;border-color:rgba(251,191,36,.55);background:rgba(251,191,36,.10)}
-  .pill.paused{color:#fde68a;border-color:rgba(251,191,36,.55);background:rgba(251,191,36,.10)}
-  .pill.done{color:#a9c6f5;border-color:rgba(59,130,246,.55);background:rgba(59,130,246,.10)}
-  .bar{height:11px;background:var(--card2);border:1px solid var(--line);border-radius:999px;overflow:hidden;margin:13px 0 6px}
-  .bar>div{height:100%;width:0%;border-radius:999px;background:linear-gradient(90deg,var(--accent2),var(--accent));transition:width .5s}
-  .dot{display:inline-block;width:10px;height:10px;border-radius:50%;background:#54677f;margin-right:8px;vertical-align:middle}
-  .dot.on{background:#4ade80;box-shadow:0 0 9px rgba(74,222,128,.9)}
-  .dot.paused{background:var(--amber);box-shadow:0 0 9px rgba(251,191,36,.9)}
-  .paused-banner{display:none;background:rgba(245,158,11,.12);border:1px solid rgba(245,158,11,.6);color:#fde68a;
-    border-radius:14px;padding:13px 14px;margin:0 0 12px;font-size:15px;font-weight:700;line-height:1.6}
-  .paused-banner.show{display:block}
-  /* ---- profile ---- */
-  .card.profile{padding:0}
-  .profile-banner{height:58px;position:relative;
-    background:linear-gradient(120deg,#1d4ed8,#0ea5a4 55%,#16a34a)}
-  .profile-body{padding:0 16px 15px}
-  .profile-row{display:flex;gap:12px;align-items:flex-start;flex-wrap:nowrap}
-  .avatar-wrap{position:relative;z-index:1;width:76px;height:76px;border-radius:50%;margin-top:-38px;border:4px solid var(--card);
-    background:linear-gradient(135deg,var(--blue),var(--accent));display:flex;align-items:center;justify-content:center;
-    overflow:hidden;flex:0 0 auto;box-shadow:0 8px 20px rgba(0,0,0,.35)}
-  .avatar-wrap img{width:100%;height:100%;object-fit:cover;display:none}
-  .avatar-letter{font-size:33px;font-weight:800;color:#fff}
-  .profile-info{flex:1 1 auto;min-width:0;padding-top:10px}
-  .profile-row>button{flex:0 0 auto;align-self:center;padding:10px 14px;min-height:44px;border-radius:999px}
-  .profile-name{font-size:21px;font-weight:800;line-height:1.25;word-break:break-word}
-  .profile-sub{color:var(--muted);font-size:13.5px;margin-top:2px;word-break:break-word}
-  .logged-in{color:#4ade80;font-size:13px;font-weight:800;margin-top:4px}
-  .switch-btn{position:absolute;top:10px;right:10px;background:rgba(7,13,24,.72);border:1px solid rgba(255,255,255,.4);
-    color:#fff;padding:8px 15px;min-height:40px;border-radius:999px;font-size:14px;backdrop-filter:blur(4px)}
-  /* ---- switch modal ---- */
-  .modal-bg{display:none;position:fixed;inset:0;background:rgba(3,7,15,.74);z-index:50;
-    align-items:flex-end;justify-content:center;padding:0}
-  .modal-bg.show{display:flex}
-  .modal{background:var(--card);border:1px solid var(--line2);border-radius:22px 22px 0 0;width:100%;max-width:560px;
-    max-height:90vh;overflow:auto;padding:18px 16px calc(16px + env(safe-area-inset-bottom));
-    box-shadow:0 -14px 44px rgba(0,0,0,.5)}
-  @media(min-width:641px){
-    .modal-bg{align-items:center;padding:24px 14px}
-    .modal{border-radius:22px;max-height:86vh}
-  }
-  .modal-head{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:12px}
-  .modal-head h2{margin:0}
-  .modal-head h2::after{display:none}
-  .modal-head button{min-height:40px;padding:8px 15px;border-radius:999px}
-  .account-item{display:flex;gap:11px;align-items:center;width:100%;text-align:left;background:var(--card2);
-    border:1px solid var(--line);border-radius:16px;padding:11px 12px;margin-bottom:9px;color:var(--text)}
-  .account-item.active{border-color:rgba(34,197,94,.65)}
-  .account-item.selected{background:rgba(34,197,94,.06);border-color:rgba(34,197,94,.45)}
-  .account-avatar{width:48px;height:48px;border-radius:50%;background:linear-gradient(135deg,var(--blue),var(--accent));
-    display:flex;align-items:center;justify-content:center;font-size:21px;font-weight:800;color:#fff;flex:0 0 auto;overflow:hidden}
-  .account-avatar img{width:100%;height:100%;object-fit:cover}
-  .account-info{flex:1 1 auto;min-width:0}
-  .account-name{font-size:16px;font-weight:800;word-break:break-word;line-height:1.3}
-  .account-sub{color:var(--muted);font-size:12.5px;overflow-wrap:anywhere;line-height:1.45}
-  .active-badge{color:#4ade80;font-size:12px;font-weight:800;white-space:nowrap;
-    border:1px solid rgba(34,197,94,.5);background:rgba(34,197,94,.10);border-radius:999px;padding:4px 9px}
-  .account-logout{background:transparent;border:1px solid rgba(248,113,113,.5);color:var(--red);
-    padding:8px 11px;min-height:40px;font-size:13px;flex:0 0 auto;border-radius:999px}
-  .account-switch{padding:8px 13px;min-height:40px;font-size:13px;flex:0 0 auto;border-radius:999px}
-  .add-account{width:100%;margin-top:4px}
-  .id-select-head{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-bottom:4px}
-  .id-select-head .count{font-weight:800;font-size:14.5px;color:#86efac}
-  .id-select-btns{display:flex;gap:7px}
-  .id-select-btns button{padding:7px 13px;min-height:38px;font-size:12.5px;border-radius:999px}
-  .work-check{display:flex;flex-direction:column;align-items:center;gap:2px;font-size:10px;font-weight:800;
-    letter-spacing:.05em;text-transform:uppercase;color:var(--muted);cursor:pointer;flex:0 0 auto;margin:0;padding:5px 3px}
-  .work-check input{width:27px;height:27px;accent-color:var(--accent);margin:0;cursor:pointer}
-  .work-check input:disabled{cursor:not-allowed}
-  @media(max-width:480px){
-    main{padding:16px 11px 38px}
-    .card{padding:14px 13px}
-    .account-item{gap:8px;padding:10px}
-    .account-avatar{width:41px;height:41px;font-size:18px}
-    .account-name{font-size:14.5px}
-    .account-switch,.account-logout{padding:7px 9px;font-size:12px}
-    .active-badge{font-size:11px;padding:3px 7px}
-    .live-box .v{font-size:15.5px}
-    th,td{padding:8px 10px;max-width:138px}
-    td:nth-child(2),th:nth-child(2){min-width:118px}
-  }
-
-  .approved-box{display:none;margin-top:13px}
-  .approved-box.show{display:block}
-  .approved-box label{color:#4ade80}
-  #approvedList{min-height:0;max-height:260px;margin:0;color:#bbf7d0;
-    border-color:rgba(34,197,94,.45);background:rgba(34,197,94,.05);font-size:14px}
-  .rejected-box{display:none;margin-top:13px}
-  .rejected-box.show{display:block}
-  .rejected-box label{color:#fca5a5}
-  #rejectedList{min-height:0;max-height:260px;margin:0;color:#fecaca;
-    border-color:rgba(248,113,113,.45);background:rgba(239,68,68,.05);font-size:14px}
-</style>
+<style>:root{--bg:#0b1220;--card:#131c2e;--card2:#0e1626;--line:#22304a;--line2:#2c3d5c;--text:#e8eef7;--muted:#93a4bd;--accent:#22c55e;--accent2:#2dd4bf;--blue:#3b82f6;--amber:#fbbf24;--red:#f87171;--radius:18px}*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}html{scroll-behavior:smooth}body{font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;margin:0;color:var(--text);overflow-x:hidden;background:radial-gradient(900px 420px at 85% -120px,rgba(45,212,191,.16),transparent 60%),radial-gradient(700px 380px at -10% 0,rgba(59,130,246,.14),transparent 55%),var(--bg)}main{max-width:860px;width:100%;margin:0 auto;padding:22px 14px 44px}.page-head{display:flex;align-items:center;justify-content:space-between;gap:12px;margin:2px 2px 16px}h1{font-size:23px;font-weight:800;letter-spacing:-.02em;margin:0;line-height:1.2}.page-sub{color:var(--muted);font-size:13px;margin:3px 0 0}.site-badge{flex:0 0 auto;font-weight:800;font-size:14px;letter-spacing:.06em;color:#06281a;background:linear-gradient(135deg,var(--accent2),var(--accent));border-radius:999px;padding:7px 14px;box-shadow:0 6px 18px rgba(34,197,94,.35)}h2{font-size:15px;font-weight:800;letter-spacing:.02em;margin:0 0 14px;display:flex;align-items:center;gap:9px}h2::after{content:"";flex:1;height:1px;background:linear-gradient(90deg,var(--line2),transparent)}.card{background:linear-gradient(180deg,rgba(255,255,255,.025),transparent 55%),var(--card);border:1px solid var(--line);border-radius:var(--radius);padding:16px;margin-bottom:12px;max-width:100%;min-width:0;overflow:hidden;box-shadow:0 10px 28px rgba(0,0,0,.28)}.card.live{border-color:rgba(34,197,94,.55);box-shadow:0 10px 28px rgba(0,0,0,.28),0 0 0 1px rgba(34,197,94,.15)}label{display:block;font-size:12.5px;font-weight:700;letter-spacing:.04em;text-transform:uppercase;color:var(--muted);margin:0 0 6px}input[type=text],input[type=number],input[type=password]{width:100%;background:var(--card2);color:var(--text);border:1px solid var(--line2);border-radius:12px;padding:12px 13px;font-size:16px;outline:none;transition:border-color .15s,box-shadow .15s}input[type=text]:focus,input[type=number]:focus,input[type=password]:focus{border-color:var(--accent);box-shadow:0 0 0 3px rgba(34,197,94,.22)}input::placeholder{color:#5b6d88}input[type=file]{width:100%;background:var(--card2);color:var(--muted);border:1.5px dashed var(--line2);border-radius:12px;padding:13px;font-size:14px}input[type=file]::file-selector-button{background:linear-gradient(135deg,var(--blue),#2563eb);color:#fff;border:0;border-radius:9px;padding:9px 14px;margin-right:10px;font-weight:700;cursor:pointer}button{border:0;border-radius:12px;padding:12px 16px;min-height:48px;font-size:15px;font-weight:700;cursor:pointer;background:linear-gradient(135deg,var(--blue),#2563eb);color:#fff;transition:transform .08s,filter .15s,opacity .15s}button:hover:not(:disabled){filter:brightness(1.08)}button:active:not(:disabled){transform:scale(.98)}button:disabled{opacity:.38;cursor:not-allowed;filter:grayscale(.4)}.green{background:linear-gradient(135deg,#2ee06f,#16a34a);box-shadow:0 8px 20px rgba(34,197,94,.30)}.ghost{background:#1d2a42;border:1px solid var(--line2);color:var(--text)}.danger{background:linear-gradient(135deg,#ef4444,#b91c1c)}.run-grid{display:grid;grid-template-columns:repeat(6,1fr);gap:9px}.run-grid button{width:100%;height:100%;min-height:54px;padding:12px 6px;font-size:16px;font-weight:800;line-height:1.25;white-space:normal}.run-grid .span3{grid-column:span 3}.run-grid .span6{grid-column:span 6}.run-grid .download{background:#16233a;border:1px solid var(--line2);color:#cfe3ff;font-size:14.5px;min-height:50px}.delete-file{background:transparent;border:1px solid rgba(248,113,113,.55);color:var(--red);margin-top:10px;min-height:44px}.delete-file:active{background:rgba(239,68,68,.14)}.row{display:flex;gap:10px;flex-wrap:wrap;align-items:center}.grid{display:grid;grid-template-columns:1fr 1fr;gap:12px}@media(max-width:640px){.grid{grid-template-columns:1fr}}.hint{font-size:13px;color:var(--muted);line-height:1.6;margin-top:7px}.warn{color:var(--amber)}pre{background:#070d18;border:1px solid var(--line);border-radius:14px;padding:13px 14px;white-space:pre-wrap;word-break:break-word;overflow-wrap:anywhere;line-height:1.65;min-height:70px;max-height:400px;overflow:auto;max-width:100%;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12.5px;color:#c9d6ea}#preview{max-width:100%;overflow:auto;-webkit-overflow-scrolling:touch;border:1px solid var(--line);border-radius:14px;margin-top:10px;background:var(--card2);max-height:264px}#preview:empty{border:0;margin-top:0}table{border-collapse:separate;border-spacing:0;width:max-content;min-width:100%;font-size:13px}th,td{padding:9px 12px;text-align:left;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:190px;border-bottom:1px solid rgba(44,61,92,.55)}thead th{position:sticky;top:0;z-index:2;background:#18263f;color:#a9c6f5;font-size:11.5px;font-weight:800;letter-spacing:.07em;text-transform:uppercase;border-bottom:2px solid var(--line2)}tbody tr:nth-child(even) td{background:rgba(255,255,255,.028)}tbody tr:last-child td{border-bottom:0}td.rownum,th.rownum{color:#637691;font-weight:700;text-align:right;width:44px;max-width:44px;position:sticky;left:0;background:#101b2e;z-index:1}thead th.rownum{z-index:3;background:#18263f}tbody tr:nth-child(even) td.rownum{background:#13203a}.status{font-size:15px;line-height:1.65}.flow{display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin:10px 0}.chip{background:var(--card2);border:1px solid var(--line2);border-radius:999px;padding:6px 12px;font-size:13px;font-weight:600}.chip.excel{border-color:rgba(34,197,94,.6);color:#86efac;background:rgba(34,197,94,.08)}.arrow{color:#5b6d88;font-size:13px}.live-grid{display:grid;grid-template-columns:1fr 1fr;gap:9px}.live-box{background:var(--card2);border:1px solid var(--line);border-radius:14px;padding:11px 13px;min-height:66px;min-width:0}.live-box .k{font-size:11px;font-weight:800;letter-spacing:.07em;text-transform:uppercase;color:var(--muted);margin-bottom:4px}.live-box .v{font-size:17px;font-weight:800;line-height:1.4;word-break:break-word}.live-box .v.small{font-size:14px;font-weight:500}.account-live{display:flex;flex-direction:column;gap:8px;margin:10px 0}.account-live:empty{margin:0}.account-row{display:flex;align-items:center;gap:9px;flex-wrap:wrap;background:var(--card2);border:1px solid var(--line);border-radius:14px;padding:10px 13px;font-size:14px;line-height:1.45}.account-row .who{font-weight:800}.account-row .where{color:var(--muted);font-size:13px}.pill{margin-left:auto;flex:0 0 auto;font-size:11.5px;font-weight:800;letter-spacing:.03em;border-radius:999px;padding:4px 10px;border:1px solid var(--line2);color:var(--muted);white-space:nowrap}.pill.working{color:#86efac;border-color:rgba(34,197,94,.55);background:rgba(34,197,94,.10)}.pill.waiting{color:#fde68a;border-color:rgba(251,191,36,.55);background:rgba(251,191,36,.10)}.pill.paused{color:#fde68a;border-color:rgba(251,191,36,.55);background:rgba(251,191,36,.10)}.pill.done{color:#a9c6f5;border-color:rgba(59,130,246,.55);background:rgba(59,130,246,.10)}.bar{height:11px;background:var(--card2);border:1px solid var(--line);border-radius:999px;overflow:hidden;margin:13px 0 6px}.bar>div{height:100%;width:0%;border-radius:999px;background:linear-gradient(90deg,var(--accent2),var(--accent));transition:width .5s}.dot{display:inline-block;width:10px;height:10px;border-radius:50%;background:#54677f;margin-right:8px;vertical-align:middle}.dot.on{background:#4ade80;box-shadow:0 0 9px rgba(74,222,128,.9)}.dot.paused{background:var(--amber);box-shadow:0 0 9px rgba(251,191,36,.9)}.paused-banner{display:none;background:rgba(245,158,11,.12);border:1px solid rgba(245,158,11,.6);color:#fde68a;border-radius:14px;padding:13px 14px;margin:0 0 12px;font-size:15px;font-weight:700;line-height:1.6}.paused-banner.show{display:block}.card.profile{padding:0}.profile-banner{height:58px;position:relative;background:linear-gradient(120deg,#1d4ed8,#0ea5a4 55%,#16a34a)}.profile-body{padding:0 16px 15px}.profile-row{display:flex;gap:12px;align-items:flex-start;flex-wrap:nowrap}.avatar-wrap{position:relative;z-index:1;width:76px;height:76px;border-radius:50%;margin-top:-38px;border:4px solid var(--card);background:linear-gradient(135deg,var(--blue),var(--accent));display:flex;align-items:center;justify-content:center;overflow:hidden;flex:0 0 auto;box-shadow:0 8px 20px rgba(0,0,0,.35)}.avatar-wrap img{width:100%;height:100%;object-fit:cover;display:none}.avatar-letter{font-size:33px;font-weight:800;color:#fff}.profile-info{flex:1 1 auto;min-width:0;padding-top:10px}.profile-row>button{flex:0 0 auto;align-self:center;padding:10px 14px;min-height:44px;border-radius:999px}.profile-name{font-size:21px;font-weight:800;line-height:1.25;word-break:break-word}.profile-sub{color:var(--muted);font-size:13.5px;margin-top:2px;word-break:break-word}.logged-in{color:#4ade80;font-size:13px;font-weight:800;margin-top:4px}.switch-btn{position:absolute;top:10px;right:10px;background:rgba(7,13,24,.72);border:1px solid rgba(255,255,255,.4);color:#fff;padding:8px 15px;min-height:40px;border-radius:999px;font-size:14px;backdrop-filter:blur(4px)}.modal-bg{display:none;position:fixed;inset:0;background:rgba(3,7,15,.74);z-index:50;align-items:flex-end;justify-content:center;padding:0}.modal-bg.show{display:flex}.modal{background:var(--card);border:1px solid var(--line2);border-radius:22px 22px 0 0;width:100%;max-width:560px;max-height:90vh;overflow:auto;padding:18px 16px calc(16px+env(safe-area-inset-bottom));box-shadow:0 -14px 44px rgba(0,0,0,.5)}@media(min-width:641px){.modal-bg{align-items:center;padding:24px 14px}.modal{border-radius:22px;max-height:86vh}}.modal-head{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:12px}.modal-head h2{margin:0}.modal-head h2::after{display:none}.modal-head button{min-height:40px;padding:8px 15px;border-radius:999px}.account-item{display:flex;gap:11px;align-items:center;width:100%;text-align:left;background:var(--card2);border:1px solid var(--line);border-radius:16px;padding:11px 12px;margin-bottom:9px;color:var(--text)}.account-item.active{border-color:rgba(34,197,94,.65)}.account-item.selected{background:rgba(34,197,94,.06);border-color:rgba(34,197,94,.45)}.account-avatar{width:48px;height:48px;border-radius:50%;background:linear-gradient(135deg,var(--blue),var(--accent));display:flex;align-items:center;justify-content:center;font-size:21px;font-weight:800;color:#fff;flex:0 0 auto;overflow:hidden}.account-info{flex:1 1 auto;min-width:0}.account-name{font-size:16px;font-weight:800;word-break:break-word;line-height:1.3}.account-sub{color:var(--muted);font-size:12.5px;overflow-wrap:anywhere;line-height:1.45}.active-badge{color:#4ade80;font-size:12px;font-weight:800;white-space:nowrap;border:1px solid rgba(34,197,94,.5);background:rgba(34,197,94,.10);border-radius:999px;padding:4px 9px}.account-logout{background:transparent;border:1px solid rgba(248,113,113,.5);color:var(--red);padding:8px 11px;min-height:40px;font-size:13px;flex:0 0 auto;border-radius:999px}.account-switch{padding:8px 13px;min-height:40px;font-size:13px;flex:0 0 auto;border-radius:999px}.add-account{width:100%;margin-top:4px}.id-select-head{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-bottom:4px}.id-select-head .count{font-weight:800;font-size:14.5px;color:#86efac}.id-select-btns{display:flex;gap:7px}.id-select-btns button{padding:7px 13px;min-height:38px;font-size:12.5px;border-radius:999px}.work-check{display:flex;flex-direction:column;align-items:center;gap:2px;font-size:10px;font-weight:800;letter-spacing:.05em;text-transform:uppercase;color:var(--muted);cursor:pointer;flex:0 0 auto;margin:0;padding:5px 3px}.work-check input{width:27px;height:27px;accent-color:var(--accent);margin:0;cursor:pointer}.work-check input:disabled{cursor:not-allowed}@media(max-width:480px){main{padding:16px 11px 38px}.card{padding:14px 13px}.account-item{gap:8px;padding:10px}.account-avatar{width:41px;height:41px;font-size:18px}.account-name{font-size:14.5px}.account-switch,.account-logout{padding:7px 9px;font-size:12px}.active-badge{font-size:11px;padding:3px 7px}.live-box .v{font-size:15.5px}th,td{padding:8px 10px;max-width:138px}td:nth-child(2),th:nth-child(2){min-width:118px}}.approved-box{display:none;margin-top:13px}.approved-box.show{display:block}.approved-box label{color:#4ade80}#approvedList{min-height:0;max-height:260px;margin:0;color:#bbf7d0;border-color:rgba(34,197,94,.45);background:rgba(34,197,94,.05);font-size:14px}.rejected-box{display:none;margin-top:13px}.rejected-box.show{display:block}.rejected-box label{color:#fca5a5}#rejectedList{min-height:0;max-height:260px;margin:0;color:#fecaca;border-color:rgba(248,113,113,.45);background:rgba(239,68,68,.05);font-size:14px}.sp6{height:6px}.sp10{height:10px}.sp14{height:14px}.hint-top{margin:0 0 12px}.hint-mid{margin:0 0 10px}.page-head{position:sticky;top:0;z-index:40;padding:10px 4px;margin:-6px -4px 14px;background:linear-gradient(180deg,rgba(11,18,32,.94),rgba(11,18,32,.82));-webkit-backdrop-filter:blur(10px);backdrop-filter:blur(10px);border-bottom:1px solid rgba(44,61,92,.5)}.head-status{margin-left:auto;display:inline-flex;align-items:center;gap:2px;flex:0 0 auto;font-size:12px;font-weight:800;letter-spacing:.03em;color:var(--muted);border:1px solid var(--line2);border-radius:999px;padding:6px 11px;background:rgba(14,22,38,.7)}.head-status .dot{margin-right:5px}.head-status.run{color:#86efac;border-color:rgba(34,197,94,.55)}.head-status.wait{color:#fde68a;border-color:rgba(251,191,36,.55)}@keyframes rise{from{opacity:0;transform:translateY(7px)}to{opacity:1;transform:none}}.card{animation:rise .35s ease both}.modal-bg.show .modal{animation:rise .22s ease both}button:focus-visible,input:focus-visible{outline:2px solid var(--accent2);outline-offset:2px}.bar>div{transition:width .45s ease}#approvedList:empty::before{content:"Waiting for approvals\2026";color:var(--muted)}#rejectedList:empty::before{content:"None yet.";color:var(--muted)}@media(max-width:480px){h1{font-size:20px}.head-status{font-size:0;padding:8px}.head-status .dot{margin:0}}@media(prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important;scroll-behavior:auto!important}}</style>
 </head>
 <body>
 <main>
-  <header class="page-head">
-    <div>
-      <h1>Details Submit</h1>
-      <p class="page-sub">File submit · A B C D details</p>
-    </div>
-    <span class="site-badge">ABCD</span>
-  </header>
+<header class="page-head">
+<div>
+<h1>Details Submit</h1>
+<p class="page-sub">File submit · A B C D details</p>
+</div>
+<span class="head-status" id="headStatus"><span class="dot"></span>Idle</span><span class="site-badge">ABCD</span>
+</header>
 
-  <div class="card profile" id="profileCard" style="display:none">
-    <div class="profile-banner">
-      <button class="switch-btn" id="switchBtn">⇄ Switch</button>
-    </div>
-    <div class="profile-body">
-      <div class="profile-row">
-        <div class="avatar-wrap">
-          <img id="profileAvatar" alt="">
-          <span class="avatar-letter" id="profileLetter">T</span>
-        </div>
-        <div class="profile-info">
-          <div class="profile-name" id="profileName">Telegram account</div>
-          <div class="profile-sub" id="profileSub"></div>
-          <div class="logged-in"><span class="dot on"></span>Logged in</div>
-        </div>
-        <button class="ghost" id="logoutProfile">Logout</button>
-      </div>
-    </div>
-  </div>
+<div class="card profile" id="profileCard" style="display:none">
+<div class="profile-banner">
+<button class="switch-btn" id="switchBtn">⇄ Switch</button>
+</div>
+<div class="profile-body">
+<div class="profile-row">
+<div class="avatar-wrap">
+<img id="profileAvatar" alt="" loading="lazy" decoding="async">
+<span class="avatar-letter" id="profileLetter">T</span>
+</div>
+<div class="profile-info">
+<div class="profile-name" id="profileName">Telegram account</div>
+<div class="profile-sub" id="profileSub"></div>
+<div class="logged-in"><span class="dot on"></span>Logged in</div>
+</div>
+<button class="ghost" id="logoutProfile">Logout</button>
+</div>
+</div>
+</div>
 
-  <div class="card" id="loginCard" style="display:none">
-    <h2 id="loginHeading">1. Telegram Login</h2>
-    <p class="status" id="telegramStatus">Checking status…</p>
-    <div class="grid">
-      <div>
-        <label for="apiId">API ID</label>
-        <input type="number" id="apiId" placeholder="12345678">
-      </div>
-      <div>
-        <label for="apiHash">API hash</label>
-        <input type="password" id="apiHash" autocomplete="off" placeholder="API hash">
-        <p class="hint" id="apiHashHint"></p>
-      </div>
-    </div>
-    <div style="height:10px"></div>
-    <label for="phone">Phone number (with country code)</label>
-    <input type="text" id="phone" placeholder="+8801... or +33...">
-    <div style="height:10px"></div>
-    <div class="row">
-      <button id="sendCode">Send OTP</button>
-      <button class="ghost" id="cancelAdd" style="display:none">Cancel</button>
-      <button class="ghost" id="switchBtnLogin" style="display:none">⇄ Switch account</button>
-    </div>
-    <div style="height:14px"></div>
-    <div class="grid">
-      <div>
-        <label for="otp">OTP code</label>
-        <input type="text" id="otp" inputmode="numeric" autocomplete="one-time-code" placeholder="Code from Telegram">
-      </div>
-      <div>
-        <label for="twoFa">2FA password (if any)</label>
-        <input type="password" id="twoFa" autocomplete="off" placeholder="Only if 2FA is on">
-      </div>
-    </div>
-    <div style="height:10px"></div>
-    <button class="green" id="verify">Login</button>
-    <p class="hint">Login once — the session is saved in the backend. Never send your API hash, OTP or 2FA password in chat.</p>
-    <p class="hint" id="loginInfo"></p>
-  </div>
+<div class="card" id="loginCard" style="display:none">
+<h2 id="loginHeading">1. Telegram Login</h2>
+<p class="status" id="telegramStatus">Checking status…</p>
+<div class="grid">
+<div>
+<label for="apiId">API ID</label>
+<input type="number" id="apiId" placeholder="12345678">
+</div>
+<div>
+<label for="apiHash">API hash</label>
+<input type="password" id="apiHash" autocomplete="off" placeholder="API hash">
+<p class="hint" id="apiHashHint"></p>
+</div>
+</div>
+<div class="sp10"></div>
+<label for="phone">Phone number (with country code)</label>
+<input type="text" id="phone" placeholder="+8801... or +33...">
+<div class="sp10"></div>
+<div class="row">
+<button id="sendCode">Send OTP</button>
+<button class="ghost" id="cancelAdd" style="display:none">Cancel</button>
+<button class="ghost" id="switchBtnLogin" style="display:none">⇄ Switch account</button>
+</div>
+<div class="sp14"></div>
+<div class="grid">
+<div>
+<label for="otp">OTP code</label>
+<input type="text" id="otp" inputmode="numeric" autocomplete="one-time-code" placeholder="Code from Telegram">
+</div>
+<div>
+<label for="twoFa">2FA password (if any)</label>
+<input type="password" id="twoFa" autocomplete="off" placeholder="Only if 2FA is on">
+</div>
+</div>
+<div class="sp10"></div>
+<button class="green" id="verify">Login</button>
+<p class="hint">Login once — the session is saved in the backend. Never send your API hash, OTP or 2FA password in chat.</p>
+<p class="hint" id="loginInfo"></p>
+</div>
 
-  <div class="card">
-    <h2>2. Bot and Excel File</h2>
-    <label for="bot">Bot username</label>
-    <input type="text" id="bot" placeholder="@botname">
-    <div style="height:14px"></div>
-    <label for="file">Excel (.xlsx) / CSV file</label>
-    <input type="file" id="file" accept=".xlsx,.csv">
-    <div style="height:10px"></div>
-    <p class="hint" id="fileInfo">Upload a file to see all its columns.</p>
-    <div id="preview"></div>
-    <button class="delete-file" id="deleteFile" style="display:none">🗑 Delete file</button>
-  </div>
+<div class="card">
+<h2>2. Bot and Excel File</h2>
+<label for="bot">Bot username</label>
+<input type="text" id="bot" placeholder="@botname">
+<div class="sp14"></div>
+<label for="file">Excel (.xlsx) / CSV file</label>
+<input type="file" id="file" accept=".xlsx,.csv">
+<div class="sp10"></div>
+<p class="hint" id="fileInfo">Upload a file to see all its columns.</p>
+<div id="preview"></div>
+<button class="delete-file" id="deleteFile" style="display:none">🗑 Delete file</button>
+</div>
 
-  <div class="card">
-    <h2>3. Button Names</h2>
-    <p class="hint" style="margin:0 0 12px">Write the exact button names — they will be sent as messages.</p>
-    <label for="btn1">Button 1</label>
-    <input type="text" id="btn1" placeholder="Button 1 name">
-    <div style="height:10px"></div>
-    <label for="btn2">Button 2</label>
-    <input type="text" id="btn2" placeholder="Button 2 name">
-    <div style="height:10px"></div>
-    <label for="btn3">Button 3</label>
-    <input type="text" id="btn3" placeholder="Button 3 name">
-    <div style="height:14px"></div>
-    <label>Then from Excel, in this order</label>
-    <div class="flow">
-      <span class="chip">Button 1</span><span class="arrow">→</span>
-      <span class="chip">Button 2</span><span class="arrow">→</span>
-      <span class="chip">Button 3</span><span class="arrow">→</span>
-      <span class="chip excel">A column</span><span class="arrow">→</span>
-      <span class="chip excel">B column</span><span class="arrow">→</span>
-      <span class="chip excel">C column</span><span class="arrow">→</span>
-      <span class="chip excel">D column</span><span class="arrow">↺ Next row</span>
-    </div>
-    <div style="height:6px"></div>
-    <label for="wait">Wait after each message (seconds)</label>
-    <input type="number" id="wait" min="0" step="1" value="2">
-    <p class="hint" id="saveInfo">Button names auto-save in this browser.</p>
-  </div>
+<div class="card">
+<h2>3. Button Names</h2>
+<p class="hint hint-top">Write the exact button names — they will be sent as messages.</p>
+<label for="btn1">Button 1</label>
+<input type="text" id="btn1" placeholder="Button 1 name">
+<div class="sp10"></div>
+<label for="btn2">Button 2</label>
+<input type="text" id="btn2" placeholder="Button 2 name">
+<div class="sp10"></div>
+<label for="btn3">Button 3</label>
+<input type="text" id="btn3" placeholder="Button 3 name">
+<div class="sp14"></div>
+<label>Then from Excel, in this order</label>
+<div class="flow">
+<span class="chip">Button 1</span><span class="arrow">→</span>
+<span class="chip">Button 2</span><span class="arrow">→</span>
+<span class="chip">Button 3</span><span class="arrow">→</span>
+<span class="chip excel">A column</span><span class="arrow">→</span>
+<span class="chip excel">B column</span><span class="arrow">→</span>
+<span class="chip excel">C column</span><span class="arrow">→</span>
+<span class="chip excel">D column</span><span class="arrow">↺ Next row</span>
+</div>
+<div class="sp6"></div>
+<label for="wait">Wait after each message (seconds)</label>
+<input type="number" id="wait" min="0" step="1" value="2">
+<p class="hint" id="saveInfo">Button names auto-save in this browser.</p>
+</div>
 
 
-  <div class="card">
-    <h2>4. Run</h2>
-    <div class="run-grid">
-      <button class="green span3" id="runBtn">▶ Start</button>
-      <button class="danger span3" id="stopBtn" disabled>■ Stop</button>
-      <button class="download span6" id="downloadApproved" disabled>⬇ Download Excel — 0 approved</button>
-      <button class="download span6" id="downloadRejected" disabled>⬇ Download rejected Excel — 0 rejected</button>
-    </div>
-    <p class="hint warn" id="runWarn"></p>
-  </div>
+<div class="card">
+<h2>4. Run</h2>
+<div class="run-grid">
+<button class="green span3" id="runBtn">▶ Start</button>
+<button class="danger span3" id="stopBtn" disabled>■ Stop</button>
+<button class="download span6" id="downloadApproved" disabled>⬇ Download Excel — 0 approved</button>
+<button class="download span6" id="downloadRejected" disabled>⬇ Download rejected Excel — 0 rejected</button>
+</div>
+<p class="hint warn" id="runWarn"></p>
+</div>
 
-  <div class="card live">
-    <h2><span class="dot" id="liveDot"></span>Live</h2>
-    <p class="status" id="liveStatus">Not started yet.</p>
-    <div class="paused-banner" id="pausedBanner"></div>
-    <p class="hint warn" id="rotationNote" style="display:none"></p>
-    <div class="account-live" id="accountLive"></div>
-    <div class="live-grid">
-      <div class="live-box"><div class="k">Current row</div><div class="v" id="liveRow">—</div></div>
-      <div class="live-box"><div class="k">Current step</div><div class="v" id="liveStep">—</div></div>
-      <div class="live-box"><div class="k">Last sent</div><div class="v small" id="liveSent">—</div></div>
-      <div class="live-box"><div class="k">Last bot reply</div><div class="v small" id="liveReply">—</div></div>
-    </div>
-    <div class="bar"><div id="liveBar"></div></div>
-    <p class="hint" id="liveProgress">Sent 0 messages.</p>
-    <label>Live log</label>
-    <pre id="log">Nothing yet.</pre>
-    <div class="approved-box" id="approvedBox">
-      <label id="approvedTitle">Approved usernames (0)</label>
-      <pre id="approvedList"></pre>
-    </div>
-    <div class="rejected-box" id="rejectedBox">
-      <label id="rejectedTitle">Rejected (0)</label>
-      <pre id="rejectedList"></pre>
-    </div>
-  </div>
+<div class="card live">
+<h2><span class="dot" id="liveDot"></span>Live</h2>
+<p class="status" id="liveStatus">Not started yet.</p>
+<div class="paused-banner" id="pausedBanner"></div>
+<p class="hint warn" id="rotationNote" style="display:none"></p>
+<div class="account-live" id="accountLive"></div>
+<div class="live-grid">
+<div class="live-box"><div class="k">Current row</div><div class="v" id="liveRow">—</div></div>
+<div class="live-box"><div class="k">Current step</div><div class="v" id="liveStep">—</div></div>
+<div class="live-box"><div class="k">Last sent</div><div class="v small" id="liveSent">—</div></div>
+<div class="live-box"><div class="k">Last bot reply</div><div class="v small" id="liveReply">—</div></div>
+</div>
+<div class="bar"><div id="liveBar"></div></div>
+<p class="hint" id="liveProgress">Sent 0 messages.</p>
+<label>Live log</label>
+<pre id="log">Nothing yet.</pre>
+<div class="approved-box" id="approvedBox">
+<label id="approvedTitle">Approved usernames (0)</label>
+<pre id="approvedList"></pre>
+</div>
+<div class="rejected-box" id="rejectedBox">
+<label id="rejectedTitle">Rejected (0)</label>
+<pre id="rejectedList"></pre>
+</div>
+</div>
 </main>
 
 <div class="modal-bg" id="switcherModal">
-  <div class="modal">
-    <div class="modal-head">
-      <h2>Switch account</h2>
-      <button class="ghost" id="closeSwitcher">Close</button>
-    </div>
-    <div class="id-select-head">
-      <span class="count" id="idSelectCount">0 selected for this website</span>
-      <span class="id-select-btns">
-        <button class="ghost" id="idSelectAll" type="button">Select all</button>
-        <button class="ghost" id="idSelectClear" type="button">Clear</button>
-      </span>
-    </div>
-    <p class="hint" id="idSelectHint" style="margin:0 0 10px">Tick Work on the IDs that should work on this website.</p>
-    <p class="hint warn" id="switcherWarn" style="display:none">A run is active — stop it first, then switch accounts.</p>
-    <div id="accountList"></div>
-    <button class="green add-account" id="addAccountBtn">＋ Add account</button>
-  </div>
+<div class="modal">
+<div class="modal-head">
+<h2>Switch account</h2>
+<button class="ghost" id="closeSwitcher">Close</button>
+</div>
+<div class="id-select-head">
+<span class="count" id="idSelectCount">0 selected for this website</span>
+<span class="id-select-btns">
+<button class="ghost" id="idSelectAll" type="button">Select all</button>
+<button class="ghost" id="idSelectClear" type="button">Clear</button>
+</span>
+</div>
+<p class="hint hint-mid" id="idSelectHint">Tick Work on the IDs that should work on this website.</p>
+<p class="hint warn" id="switcherWarn" style="display:none">A run is active — stop it first, then switch accounts.</p>
+<div id="accountList"></div>
+<button class="green add-account" id="addAccountBtn">＋ Add account</button>
+</div>
 </div>
 
 <script>
-const $ = id => document.getElementById(id);
+const _els={};const $=id=>_els[id]||(_els[id]=document.getElementById(id));
+function setText(id,v){const e=$(id);if(e&&e.textContent!==v)e.textContent=v;}
 const STORAGE_KEY = "telegram-bot-details-v1";
 const A_STORAGE_KEY = "telegram-bot-fixed-v3"; /* A-column site settings, same browser */
 const OLD_STORAGE_KEY = "telegram-bot-workflow-v2";
@@ -380,332 +197,327 @@ let ownRunning = false;
 let ownPaused = false;
 let lastLogId = 0;
 let logLines = [];
-
-/* On GitHub Pages the HTML comes from GitHub, but the backend runs
-   in Termux — so API calls go to 127.0.0.1:8000. When served by the
-   backend itself (127.0.0.1/localhost), relative paths are used. */
+/* Pages: API calls go to the Termux backend; backend-served: relative. */
 const IS_PAGES = location.hostname.endsWith(".github.io")
-  || (location.protocol === "https:" && !["127.0.0.1","localhost"].includes(location.hostname));
+|| (location.protocol === "https:" && !["127.0.0.1","localhost"].includes(location.hostname));
 const API_BASE = IS_PAGES ? "http://127.0.0.1:8000" : "";
 const BACKEND_HINT = "Start the backend in Termux: cd ~/telegram-bot-automation && python3 backend/task.py — then refresh this page.";
-
 function esc(s){return String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));}
 function colLetter(i){ let n=i+1,out=""; while(n>0){ const r=(n-1)%26; out=String.fromCharCode(65+r)+out; n=Math.floor((n-1)/26); } return out; }
+function renderLog(){
+const el=$("log"),near=el.scrollHeight-el.scrollTop-el.clientHeight<60;
+el.textContent=logLines.join("\n")||"Nothing yet.";
+if(near)el.scrollTop=el.scrollHeight;
+}
 function pushLog(text){
-  logLines.push(text);
-  $("log").textContent = logLines.slice(-300).join("\n");
-  $("log").scrollTop = $("log").scrollHeight;
+logLines.push(text);
+if(logLines.length>300)logLines.splice(0,logLines.length-300);
+renderLog();
 }
-
 async function api(path, options = {}){
-  const headers = Object.assign({}, options.headers || {});
-  if(options.json !== undefined){
-    headers["Content-Type"] = "application/json";
-    options.body = JSON.stringify(options.json);
-    delete options.json;
-  }
-  let res;
-  try{
-    res = await fetch(API_BASE + path, Object.assign({}, options, { headers }));
-  }catch(err){
-    throw new Error(IS_PAGES ? ("Cannot reach the backend. " + BACKEND_HINT) : "Cannot reach the backend — check that it is running in Termux.");
-  }
-  const data = await res.json().catch(() => ({}));
-  if(!res.ok) throw new Error(data.detail || ("Something went wrong (" + res.status + ")"));
-  return data;
+const headers = Object.assign({}, options.headers || {});
+if(options.json !== undefined){
+headers["Content-Type"] = "application/json";
+options.body = JSON.stringify(options.json);
+delete options.json;
 }
-
+let res;
+try{
+res = await fetch(API_BASE + path, Object.assign({}, options, { headers }));
+}catch(err){
+throw new Error(IS_PAGES ? ("Cannot reach the backend. " + BACKEND_HINT) : "Cannot reach the backend — check that it is running in Termux.");
+}
+const data = await res.json().catch(() => ({}));
+if(!res.ok) throw new Error(data.detail || ("Something went wrong (" + res.status + ")"));
+return data;
+}
 /* ---------- fixed 7 steps: 3 buttons, then A, B, C, D ---------- */
 function buildSteps(){
-  const wait = Math.max(0, Number($("wait").value) || 0);
-  return [
-    { type:"button", text:$("btn1").value.trim(), wait },
-    { type:"button", text:$("btn2").value.trim(), wait },
-    { type:"button", text:$("btn3").value.trim(), wait },
-    { type:"excel", column:0, template:"{value}", wait },
-    { type:"excel", column:1, template:"{value}", wait },
-    { type:"excel", column:2, template:"{value}", wait },
-    { type:"excel", column:3, template:"{value}", wait }
-  ];
+const wait = Math.max(0, Number($("wait").value) || 0);
+return [
+{ type:"button", text:$("btn1").value.trim(), wait },
+{ type:"button", text:$("btn2").value.trim(), wait },
+{ type:"button", text:$("btn3").value.trim(), wait },
+{ type:"excel", column:0, template:"{value}", wait },
+{ type:"excel", column:1, template:"{value}", wait },
+{ type:"excel", column:2, template:"{value}", wait },
+{ type:"excel", column:3, template:"{value}", wait }
+];
 }
 function applySteps(steps){
-  /* Fill only empty fields — never overwrite this site's own values. */
-  if(!Array.isArray(steps)) return false;
-  let filled = false;
-  const buttons = steps.filter(s => s && s.type === "button");
-  ["btn1","btn2","btn3"].forEach((id, i) => {
-    if(!$(""+id).value.trim() && buttons[i] && buttons[i].text){
-      $(id).value = buttons[i].text; filled = true;
-    }
-  });
-  return filled;
+/* Fill only empty fields — never overwrite this site's own values. */
+if(!Array.isArray(steps)) return false;
+let filled = false;
+const buttons = steps.filter(s => s && s.type === "button");
+["btn1","btn2","btn3"].forEach((id, i) => {
+if(!$(""+id).value.trim() && buttons[i] && buttons[i].text){
+$(id).value = buttons[i].text; filled = true;
+}
+});
+return filled;
 }
 function settingsIncomplete(){
-  return !$("bot").value.trim() || !$("btn1").value.trim()
-    || !$("btn2").value.trim() || !$("btn3").value.trim();
+return !$("bot").value.trim() || !$("btn1").value.trim()
+|| !$("btn2").value.trim() || !$("btn3").value.trim();
 }
 function fillEmptySettings(src, includeWait){
-  if(!src) return false;
-  let filled = false;
-  if(!$("bot").value.trim() && src.bot){ $("bot").value = src.bot; filled = true; }
-  ["btn1","btn2","btn3"].forEach(id => {
-    if(!$(id).value.trim() && src[id]){ $(id).value = src[id]; filled = true; }
-  });
-  if(includeWait && src.wait !== undefined && src.wait !== ""){
-    $("wait").value = src.wait; filled = true;
-  }
-  if(Array.isArray(src.steps)) filled = applySteps(src.steps) || filled;
-  return filled;
+if(!src) return false;
+let filled = false;
+if(!$("bot").value.trim() && src.bot){ $("bot").value = src.bot; filled = true; }
+["btn1","btn2","btn3"].forEach(id => {
+if(!$(id).value.trim() && src[id]){ $(id).value = src[id]; filled = true; }
+});
+if(includeWait && src.wait !== undefined && src.wait !== ""){
+$("wait").value = src.wait; filled = true;
 }
-/* First time here the fields start blank — copy bot/button names/wait
-   from the A-column site's saved settings so nothing needs retyping.
-   Only empty fields are filled; once saved here they are this site's
-   own values and later edits on either site stay separate. */
+if(Array.isArray(src.steps)) filled = applySteps(src.steps) || filled;
+return filled;
+}
+/* Empty fields inherit from the A-column site, then stay separate. */
 function inheritFromASiteLocal(includeWait){
-  if(!settingsIncomplete() && !includeWait) return false;
-  let filled = false;
-  try{
-    const a = JSON.parse(localStorage.getItem(A_STORAGE_KEY) || "null");
-    filled = fillEmptySettings(a, includeWait) || filled;
-    if(settingsIncomplete()){
-      const old = JSON.parse(localStorage.getItem(OLD_STORAGE_KEY) || "null");
-      filled = fillEmptySettings(old, includeWait) || filled;
-    }
-  }catch(e){}
-  if(filled) saveSettings();
-  return filled;
+if(!settingsIncomplete() && !includeWait) return false;
+let filled = false;
+try{
+const a = JSON.parse(localStorage.getItem(A_STORAGE_KEY) || "null");
+filled = fillEmptySettings(a, includeWait) || filled;
+if(settingsIncomplete()){
+const old = JSON.parse(localStorage.getItem(OLD_STORAGE_KEY) || "null");
+filled = fillEmptySettings(old, includeWait) || filled;
 }
-
+}catch(e){}
+if(filled) saveSettings();
+return filled;
+}
 /* ---------- auto-save (browser) ---------- */
 function saveSettings(){
-  try{
-    localStorage.setItem(STORAGE_KEY, JSON.stringify({
-      bot:$("bot").value, 
-      btn1:$("btn1").value, btn2:$("btn2").value, btn3:$("btn3").value,
-      wait:$("wait").value
-    }));
-    $("saveInfo").textContent = "Button names auto-saved in this browser.";
-  }catch(e){}
+try{
+localStorage.setItem(STORAGE_KEY, JSON.stringify({
+bot:$("bot").value,
+btn1:$("btn1").value, btn2:$("btn2").value, btn3:$("btn3").value,
+wait:$("wait").value
+}));
+$("saveInfo").textContent = "Button names auto-saved in this browser.";
+}catch(e){}
 }
 function loadSettings(){
-  let hadOwn = false;
-  try{
-    const data = JSON.parse(localStorage.getItem(STORAGE_KEY) || "null");
-    if(data){
-      hadOwn = true;
-      if(typeof data.bot === "string") $("bot").value = data.bot;
-      $("btn1").value = data.btn1 || ""; $("btn2").value = data.btn2 || ""; $("btn3").value = data.btn3 || "";
-      if(data.wait !== undefined) $("wait").value = data.wait;
-    }
-  }catch(e){}
-  /* Blank fields inherit from the A-column site (wait only when this
-     site has never saved its own settings). */
-  inheritFromASiteLocal(!hadOwn);
-  return hadOwn;
+let hadOwn = false;
+try{
+const data = JSON.parse(localStorage.getItem(STORAGE_KEY) || "null");
+if(data){
+hadOwn = true;
+if(typeof data.bot === "string") $("bot").value = data.bot;
+$("btn1").value = data.btn1 || ""; $("btn2").value = data.btn2 || ""; $("btn3").value = data.btn3 || "";
+if(data.wait !== undefined) $("wait").value = data.wait;
+}
+}catch(e){}
+/* Blank fields inherit from the A-column site (wait only when this
+site has never saved its own settings). */
+inheritFromASiteLocal(!hadOwn);
+return hadOwn;
 }
 ["bot","btn1","btn2","btn3","wait"].forEach(id => $(id).addEventListener("input", saveSettings));
-
 /* ---------- dataset preview ---------- */
+let datasetKey="";
 function showDataset(){
-  if(!dataset || !dataset.filename){
-    $("fileInfo").textContent = "Upload a file to see all its columns.";
-    $("preview").innerHTML = "";
-    $("file").value = "";
-    $("deleteFile").style.display = "none";
-    return;
-  }
-  $("deleteFile").style.display = "";
-  $("deleteFile").disabled = runActive;
-  $("fileInfo").textContent = `File: ${dataset.filename} — ${dataset.total_rows} data rows, uploaded: ${dataset.uploaded_at || ""}`;
-  const width = dataset.width || 0;
-  const th = Array.from({length:width},(_,i)=>{
-    const name = dataset.columns && dataset.columns[i] ? dataset.columns[i].name : "";
-    return `<th>${colLetter(i)}${name ? " · " + esc(name) : ""}</th>`;
-  }).join("");
-  const body = (dataset.preview_rows || []).slice(0,8).map((r,n) =>
-    `<tr><td class="rownum">${n+1}</td>` +
-    Array.from({length:width},(_,i)=>`<td title="${esc(r[i] ?? "")}">${esc(r[i] ?? "")}</td>`).join("") + "</tr>").join("");
-  $("preview").innerHTML = width
-    ? `<table><thead><tr><th class="rownum">#</th>${th}</tr></thead><tbody>${body}</tbody></table>` : "";
+const _k=JSON.stringify(dataset);
+if(_k===datasetKey)return; datasetKey=_k;
+if(!dataset || !dataset.filename){
+$("fileInfo").textContent = "Upload a file to see all its columns.";
+$("preview").innerHTML = "";
+$("file").value = "";
+$("deleteFile").style.display = "none";
+return;
+}
+$("deleteFile").style.display = "";
+$("deleteFile").disabled = runActive;
+$("fileInfo").textContent = `File: ${dataset.filename} — ${dataset.total_rows} data rows, uploaded: ${dataset.uploaded_at || ""}`;
+const width = dataset.width || 0;
+const th = Array.from({length:width},(_,i)=>{
+const name = dataset.columns && dataset.columns[i] ? dataset.columns[i].name : "";
+return `<th>${colLetter(i)}${name ? " · " + esc(name) : ""}</th>`;
+}).join("");
+const body = (dataset.preview_rows || []).slice(0,8).map((r,n) =>
+`<tr><td class="rownum">${n+1}</td>` +
+Array.from({length:width},(_,i)=>`<td title="${esc(r[i] ?? "")}">${esc(r[i] ?? "")}</td>`).join("") + "</tr>").join("");
+$("preview").innerHTML = width
+? `<table><thead><tr><th class="rownum">#</th>${th}</tr></thead><tbody>${body}</tbody></table>` : "";
 }
 $("file").addEventListener("change", async e => {
-  const file = e.target.files[0];
-  if(!file) return;
-  const form = new FormData();
-  form.append("file", file);
-  form.append("has_header", "false");
-  try{
-    $("fileInfo").textContent = "Uploading file…";
-    const data = await api("/api/details/upload", { method:"POST", body:form });
-    dataset = data.dataset;
-    showDataset();
-    pushLog(`File uploaded: ${dataset.filename}, ${dataset.total_rows} data rows.`);
-  }catch(err){ $("fileInfo").textContent = err.message; }
-  e.target.value = "";
+const file = e.target.files[0];
+if(!file) return;
+const form = new FormData();
+form.append("file", file);
+form.append("has_header", "false");
+try{
+$("fileInfo").textContent = "Uploading file…";
+const data = await api("/api/details/upload", { method:"POST", body:form });
+dataset = data.dataset;
+showDataset();
+pushLog(`File uploaded: ${dataset.filename}, ${dataset.total_rows} data rows.`);
+}catch(err){ $("fileInfo").textContent = err.message; }
+e.target.value = "";
 });
 $("deleteFile").addEventListener("click", async () => {
-  if(!confirm("Delete the saved Excel file from the backend?")) return;
-  try{
-    const data = await api("/api/details/dataset/delete", { method:"POST", json:{} });
-    dataset = data.dataset;
-    $("file").value = "";
-    showDataset();
-    pushLog(data.message || "Excel file deleted from backend.");
-    refreshStatus();
-  }catch(err){ pushLog(err.message); }
+if(!confirm("Delete the saved Excel file from the backend?")) return;
+try{
+const data = await api("/api/details/dataset/delete", { method:"POST", json:{} });
+dataset = data.dataset;
+$("file").value = "";
+showDataset();
+pushLog(data.message || "Excel file deleted from backend.");
+refreshStatus();
+}catch(err){ pushLog(err.message); }
 });
-
 /* ---------- config save ---------- */
 async function saveConfigToBackend(){
-  const data = await api("/api/details/config", { method:"POST", json:{
-    bot: $("bot").value.trim(),
-    steps: buildSteps(),
-    has_header: false
-  }});
-  if(data.config.api_hash_set) $("apiHashHint").textContent = "API hash is saved in the backend — only type a new one to change it.";
-  return data;
+const data = await api("/api/details/config", { method:"POST", json:{
+bot: $("bot").value.trim(),
+steps: buildSteps(),
+has_header: false
+}});
+if(data.config.api_hash_set) $("apiHashHint").textContent = "API hash is saved in the backend — only type a new one to change it.";
+return data;
 }
-
 /* ---------- Telegram login ---------- */
 function telegramStateText(state, masked){
-  return {
-    authorized: "✅ Telegram logged in" + (masked ? " (" + masked + ")" : "") + " — no need to login again.",
-    awaiting_code: "📩 OTP sent — enter the code and login.",
-    awaiting_2fa: "🔐 2FA password needed — enter it and press Login again.",
-    disconnected: "Not logged in to Telegram.",
-    not_configured: "Not logged in — enter API ID, API hash and phone number.",
-    error: "Telegram problem — see the log below."
-  }[state] || state;
+return {
+authorized: "✅ Telegram logged in" + (masked ? " (" + masked + ")" : "") + " — no need to login again.",
+awaiting_code: "📩 OTP sent — enter the code and login.",
+awaiting_2fa: "🔐 2FA password needed — enter it and press Login again.",
+disconnected: "Not logged in to Telegram.",
+not_configured: "Not logged in — enter API ID, API hash and phone number.",
+error: "Telegram problem — see the log below."
+}[state] || state;
 }
 $("sendCode").addEventListener("click", async () => {
-  try{
-    $("loginInfo").textContent = "Sending OTP…";
-    const data = await api("/api/telegram/send-code", { method:"POST", json:{
-      api_id: $("apiId").value ? Number($("apiId").value) : null,
-      api_hash: $("apiHash").value.trim(),
-      phone: $("phone").value.trim(),
-      add_account: addMode,
-      account_id: reloginAccountId || ""
-    }});
-    $("apiHash").value = "";
-    $("loginInfo").textContent = data.message;
-    refreshStatus();
-  }catch(err){ $("loginInfo").textContent = err.message; }
+try{
+$("loginInfo").textContent = "Sending OTP…";
+const data = await api("/api/telegram/send-code", { method:"POST", json:{
+api_id: $("apiId").value ? Number($("apiId").value) : null,
+api_hash: $("apiHash").value.trim(),
+phone: $("phone").value.trim(),
+add_account: addMode,
+account_id: reloginAccountId || ""
+}});
+$("apiHash").value = "";
+$("loginInfo").textContent = data.message;
+refreshStatus();
+}catch(err){ $("loginInfo").textContent = err.message; }
 });
 $("verify").addEventListener("click", async () => {
-  try{
-    const data = await api("/api/telegram/verify", { method:"POST", json:{
-      code: $("otp").value.trim(),
-      password: $("twoFa").value
-    }});
-    $("otp").value = ""; $("twoFa").value = "";
-    $("loginInfo").textContent = data.message;
-    if(data.ok){ addMode = false; reloginAccountId = null; avatarKey = ""; }
-    refreshStatus();
-  }catch(err){ $("loginInfo").textContent = err.message; }
+try{
+const data = await api("/api/telegram/verify", { method:"POST", json:{
+code: $("otp").value.trim(),
+password: $("twoFa").value
+}});
+$("otp").value = ""; $("twoFa").value = "";
+$("loginInfo").textContent = data.message;
+if(data.ok){ addMode = false; reloginAccountId = null; avatarKey = ""; }
+refreshStatus();
+}catch(err){ $("loginInfo").textContent = err.message; }
 });
 let avatarKey = "";
 function renderTelegram(t){
-  accounts = (t && t.accounts) || [];
-  activeAccountId = (t && t.active_account_id) || null;
-  const loggedIn = t && t.state === "authorized";
-  $("profileCard").style.display = loggedIn ? "" : "none";
-  $("loginCard").style.display = (!loggedIn || addMode) ? "" : "none";
-  $("cancelAdd").style.display = addMode ? "" : "none";
-  $("switchBtnLogin").style.display = (!loggedIn && accounts.length) ? "" : "none";
-  $("loginHeading").textContent = addMode ? "Add Telegram account"
-    : reloginAccountId ? "Login again"
-    : "1. Telegram Login";
-  $("switchBtn").disabled = runActive;
-  $("logoutProfile").disabled = runActive;
-  if($("switcherModal").classList.contains("show")) renderAccountList();
-  if(!loggedIn){ if(!addMode) avatarKey = ""; return; }
-  const account = t.account || {};
-  const name = t.name || account.name || "";
-  const username = t.username || account.username || "";
-  const masked = t.phone_masked || account.phone_masked || "";
-  $("profileName").textContent = name || masked || "Telegram account";
-  $("profileSub").textContent = [username ? "@" + username : "", name ? masked : ""].filter(Boolean).join("  •  ");
-  $("profileLetter").textContent = (name || username || "T").trim().charAt(0).toUpperCase() || "T";
-  const key = (activeAccountId || "") + "|" + name + "|" + username + "|" + masked;
-  if(key !== avatarKey){
-    avatarKey = key;
-    const img = $("profileAvatar");
-    img.style.display = "none";
-    $("profileLetter").style.display = "";
-    img.onload = () => { img.style.display = "block"; $("profileLetter").style.display = "none"; };
-    img.onerror = () => { img.style.display = "none"; $("profileLetter").style.display = ""; };
-    img.src = API_BASE + "/api/telegram/avatar?v=" + encodeURIComponent(key);
-  }
+accounts = (t && t.accounts) || [];
+activeAccountId = (t && t.active_account_id) || null;
+const loggedIn = t && t.state === "authorized";
+$("profileCard").style.display = loggedIn ? "" : "none";
+$("loginCard").style.display = (!loggedIn || addMode) ? "" : "none";
+$("cancelAdd").style.display = addMode ? "" : "none";
+$("switchBtnLogin").style.display = (!loggedIn && accounts.length) ? "" : "none";
+$("loginHeading").textContent = addMode ? "Add Telegram account"
+: reloginAccountId ? "Login again"
+: "1. Telegram Login";
+$("switchBtn").disabled = runActive;
+$("logoutProfile").disabled = runActive;
+if($("switcherModal").classList.contains("show")) renderAccountList();
+if(!loggedIn){ if(!addMode) avatarKey = ""; return; }
+const account = t.account || {};
+const name = t.name || account.name || "";
+const username = t.username || account.username || "";
+const masked = t.phone_masked || account.phone_masked || "";
+$("profileName").textContent = name || masked || "Telegram account";
+$("profileSub").textContent = [username ? "@" + username : "", name ? masked : ""].filter(Boolean).join("  •  ");
+$("profileLetter").textContent = (name || username || "T").trim().charAt(0).toUpperCase() || "T";
+const key = (activeAccountId || "") + "|" + name + "|" + username + "|" + masked;
+if(key !== avatarKey){
+avatarKey = key;
+const img = $("profileAvatar");
+img.style.display = "none";
+$("profileLetter").style.display = "";
+img.onload = () => { img.style.display = "block"; $("profileLetter").style.display = "none"; };
+img.onerror = () => { img.style.display = "none"; $("profileLetter").style.display = ""; };
+img.src = API_BASE + "/api/telegram/avatar?v=" + encodeURIComponent(key);
+}
 }
 /* ---------- per-website ID selection (ticks in Switch panel) ---------- */
 function renderIdSelection(){
-  const count = selectedIds.length;
-  $("idSelectCount").textContent = count + " selected for this website";
-  $("idSelectAll").disabled = ownRunning || !accounts.length;
-  $("idSelectClear").disabled = ownRunning || !accounts.length;
-  $("idSelectHint").textContent = ownRunning
-    ? "A run is active \— stop it first, then change the ID selection."
-    : ownPaused
-      ? "Paused \— tick/untick Work now and Resume will use the new selection."
-      : "Tick Work on the IDs that should work on this website.";
+const count = selectedIds.length;
+$("idSelectCount").textContent = count + " selected for this website";
+$("idSelectAll").disabled = ownRunning || !accounts.length;
+$("idSelectClear").disabled = ownRunning || !accounts.length;
+$("idSelectHint").textContent = ownRunning
+? "A run is active \— stop it first, then change the ID selection."
+: ownPaused
+? "Paused \— tick/untick Work now and Resume will use the new selection."
+: "Tick Work on the IDs that should work on this website.";
 }
 async function saveIdSelection(payload){
-  try{
-    const data = await api("/api/details/accounts/selection",
-      { method:"POST", json:payload });
-    if(data.selection){
-      selectedIds = data.selection.selected_ids || [];
-      selectionMode = data.selection.mode || selectionMode;
-    }
-    accountListKey = "";
-    renderIdSelection();
-    refreshStatus();
-  }catch(err){
-    pushLog(err.message); alert(err.message);
-    accountListKey = ""; refreshStatus();
-  }
+try{
+const data = await api("/api/details/accounts/selection",
+{ method:"POST", json:payload });
+if(data.selection){
+selectedIds = data.selection.selected_ids || [];
+selectionMode = data.selection.mode || selectionMode;
+}
+accountListKey = "";
+renderIdSelection();
+refreshStatus();
+}catch(err){
+pushLog(err.message); alert(err.message);
+accountListKey = ""; refreshStatus();
+}
 }
 $("idSelectAll").addEventListener("click", () => saveIdSelection({ select_all:true }));
 $("idSelectClear").addEventListener("click", () => saveIdSelection({ account_ids:[] }));
 let accountListKey = "";
 function renderAccountList(){
-  const key = JSON.stringify(accounts) + "|" + runActive + "|" + selectedIds.join(",") + "|" + ownRunning + "|" + ownPaused;
-  if(key === accountListKey && $("accountList").innerHTML) return;
-  accountListKey = key;
-  $("switcherWarn").style.display = runActive ? "" : "none";
-  $("switcherWarn").textContent = "A run is active — stop it first, then switch accounts.";
-  $("addAccountBtn").disabled = runActive;
-  $("accountList").innerHTML = accounts.map(a => {
-    const name = a.name || a.phone_masked || "Telegram account";
-    const sub = [a.username ? "@" + a.username : "", a.name ? a.phone_masked : "",
-                 a.needs_login ? "needs login" : ""].filter(Boolean).join("  •  ");
-    const letter = esc((a.name || a.username || "T").trim().charAt(0).toUpperCase() || "T");
-    const checked = selectedIds.includes(a.id) ? "checked" : "";
-    return `<div class="account-item ${a.active ? "active" : ""} ${checked ? "selected" : ""}">
-      <label class="work-check" title="Work on this website"><input type="checkbox" data-idselect="${esc(a.id)}" ${checked} ${ownRunning ? "disabled" : ""}><span>Work</span></label>
-      <div class="account-avatar">${letter}</div>
-      <div class="account-info">
-        <div class="account-name">${esc(name)}</div>
-        <div class="account-sub">${esc(sub)}</div>
-      </div>
-      ${a.active ? '<span class="active-badge">✓ Active</span>'
-                 : `<button class="ghost account-switch" data-switch="${esc(a.id)}" ${runActive ? "disabled" : ""}>Switch</button>`}
-      <button class="account-logout" data-logout="${esc(a.id)}" ${runActive ? "disabled" : ""}>Logout</button>
-    </div>`;
-  }).join("") || '<p class="hint">No accounts yet.</p>';
-  document.querySelectorAll("[data-switch]").forEach(btn =>
-    btn.addEventListener("click", () => switchToAccount(btn.dataset.switch)));
-  document.querySelectorAll("[data-logout]").forEach(btn =>
-    btn.addEventListener("click", () => logoutAccount(btn.dataset.logout)));
-  document.querySelectorAll("[data-idselect]").forEach(box =>
-    box.addEventListener("change", () => {
-      const id = box.dataset.idselect;
-      const next = box.checked
-        ? accounts.map(a => a.id).filter(x => x === id || selectedIds.includes(x))
-        : selectedIds.filter(x => x !== id);
-      saveIdSelection({ account_ids: next });
-    }));
+const key = JSON.stringify(accounts) + "|" + runActive + "|" + selectedIds.join(",") + "|" + ownRunning + "|" + ownPaused;
+if(key === accountListKey && $("accountList").innerHTML) return;
+accountListKey = key;
+$("switcherWarn").style.display = runActive ? "" : "none";
+$("switcherWarn").textContent = "A run is active — stop it first, then switch accounts.";
+$("addAccountBtn").disabled = runActive;
+$("accountList").innerHTML = accounts.map(a => {
+const name = a.name || a.phone_masked || "Telegram account";
+const sub = [a.username ? "@" + a.username : "", a.name ? a.phone_masked : "",
+a.needs_login ? "needs login" : ""].filter(Boolean).join("  •  ");
+const letter = esc((a.name || a.username || "T").trim().charAt(0).toUpperCase() || "T");
+const checked = selectedIds.includes(a.id) ? "checked" : "";
+return `<div class="account-item ${a.active ? "active" : ""} ${checked ? "selected" : ""}">
+<label class="work-check" title="Work on this website"><input type="checkbox" data-idselect="${esc(a.id)}" ${checked} ${ownRunning ? "disabled" : ""}><span>Work</span></label>
+<div class="account-avatar">${letter}</div>
+<div class="account-info">
+<div class="account-name">${esc(name)}</div>
+<div class="account-sub">${esc(sub)}</div>
+</div>
+${a.active ? '<span class="active-badge">✓ Active</span>'
+: `<button class="ghost account-switch" data-switch="${esc(a.id)}" ${runActive ? "disabled" : ""}>Switch</button>`}
+<button class="account-logout" data-logout="${esc(a.id)}" ${runActive ? "disabled" : ""}>Logout</button>
+</div>`;
+}).join("") || '<p class="hint">No accounts yet.</p>';
+document.querySelectorAll("[data-switch]").forEach(btn =>
+btn.addEventListener("click", () => switchToAccount(btn.dataset.switch)));
+document.querySelectorAll("[data-logout]").forEach(btn =>
+btn.addEventListener("click", () => logoutAccount(btn.dataset.logout)));
+document.querySelectorAll("[data-idselect]").forEach(box =>
+box.addEventListener("change", () => {
+const id = box.dataset.idselect;
+const next = box.checked
+? accounts.map(a => a.id).filter(x => x === id || selectedIds.includes(x))
+: selectedIds.filter(x => x !== id);
+saveIdSelection({ account_ids: next });
+}));
 }
 function openSwitcher(){ accountListKey = ""; renderAccountList(); $("switcherModal").classList.add("show"); }
 function closeSwitcher(){ $("switcherModal").classList.remove("show"); }
@@ -713,339 +525,355 @@ $("switchBtn").addEventListener("click", openSwitcher);
 $("switchBtnLogin").addEventListener("click", openSwitcher);
 $("closeSwitcher").addEventListener("click", closeSwitcher);
 $("switcherModal").addEventListener("click", e => {
-  if(e.target === $("switcherModal")) closeSwitcher();
+if(e.target === $("switcherModal")) closeSwitcher();
 });
 async function switchToAccount(id){
-  try{
-    const data = await api("/api/accounts/switch", { method:"POST", json:{ id } });
-    closeSwitcher();
-    avatarKey = "";
-    if(data.needs_login){
-      addMode = false;
-      reloginAccountId = id;
-      const a = accounts.find(x => x.id === id);
-      if(a && a.api_id) $("apiId").value = a.api_id;
-      $("phone").value = "";
-      $("loginInfo").textContent = data.message;
-    }else{
-      reloginAccountId = null;
-      pushLog(data.message || "Account switched.");
-    }
-    refreshStatus();
-  }catch(err){ pushLog(err.message); alert(err.message); }
+try{
+const data = await api("/api/accounts/switch", { method:"POST", json:{ id } });
+closeSwitcher();
+avatarKey = "";
+if(data.needs_login){
+addMode = false;
+reloginAccountId = id;
+const a = accounts.find(x => x.id === id);
+if(a && a.api_id) $("apiId").value = a.api_id;
+$("phone").value = "";
+$("loginInfo").textContent = data.message;
+}else{
+reloginAccountId = null;
+pushLog(data.message || "Account switched.");
+}
+refreshStatus();
+}catch(err){ pushLog(err.message); alert(err.message); }
 }
 async function logoutAccount(id){
-  const a = accounts.find(x => x.id === id);
-  const label = a ? (a.name || a.phone_masked || "this account") : "this account";
-  if(!confirm("Logout and remove " + label + "?")) return;
-  try{
-    const data = await api("/api/accounts/logout", { method:"POST", json:{ id } });
-    avatarKey = "";
-    if(reloginAccountId === id) reloginAccountId = null;
-    pushLog(data.message || "Logged out.");
-    refreshStatus();
-    setTimeout(renderAccountList, 300);
-  }catch(err){ pushLog(err.message); alert(err.message); }
+const a = accounts.find(x => x.id === id);
+const label = a ? (a.name || a.phone_masked || "this account") : "this account";
+if(!confirm("Logout and remove " + label + "?")) return;
+try{
+const data = await api("/api/accounts/logout", { method:"POST", json:{ id } });
+avatarKey = "";
+if(reloginAccountId === id) reloginAccountId = null;
+pushLog(data.message || "Logged out.");
+refreshStatus();
+setTimeout(renderAccountList, 300);
+}catch(err){ pushLog(err.message); alert(err.message); }
 }
 $("addAccountBtn").addEventListener("click", () => {
-  closeSwitcher();
-  addMode = true;
-  reloginAccountId = null;
-  $("phone").value = ""; $("otp").value = ""; $("twoFa").value = "";
-  $("loginInfo").textContent = "";
-  $("loginCard").style.display = "";
-  $("cancelAdd").style.display = "";
-  $("loginHeading").textContent = "Add Telegram account";
-  $("loginCard").scrollIntoView({ behavior:"smooth" });
+closeSwitcher();
+addMode = true;
+reloginAccountId = null;
+$("phone").value = ""; $("otp").value = ""; $("twoFa").value = "";
+$("loginInfo").textContent = "";
+$("loginCard").style.display = "";
+$("cancelAdd").style.display = "";
+$("loginHeading").textContent = "Add Telegram account";
+$("loginCard").scrollIntoView({ behavior:"smooth" });
 });
 $("cancelAdd").addEventListener("click", async () => {
-  addMode = false;
-  reloginAccountId = null;
-  try{ await api("/api/accounts/add/cancel", { method:"POST", json:{} }); }catch(e){}
-  refreshStatus();
+addMode = false;
+reloginAccountId = null;
+try{ await api("/api/accounts/add/cancel", { method:"POST", json:{} }); }catch(e){}
+refreshStatus();
 });
 async function doLogout(){
-  if(activeAccountId){ logoutAccount(activeAccountId); return; }
-  try{
-    const data = await api("/api/telegram/logout", { method:"POST", json:{ clear_credentials:false } });
-    $("loginInfo").textContent = data.message;
-    avatarKey = "";
-    refreshStatus();
-  }catch(err){ $("loginInfo").textContent = err.message; pushLog(err.message); }
+if(activeAccountId){ logoutAccount(activeAccountId); return; }
+try{
+const data = await api("/api/telegram/logout", { method:"POST", json:{ clear_credentials:false } });
+$("loginInfo").textContent = data.message;
+avatarKey = "";
+refreshStatus();
+}catch(err){ $("loginInfo").textContent = err.message; pushLog(err.message); }
 }
 $("logoutProfile").addEventListener("click", doLogout);
-
 /* ---------- run / stop ---------- */
 function validateBeforeRun(){
-  inheritFromASiteLocal(false);
-  const problems = [];
-  if(!$("bot").value.trim()) problems.push("Bot username is empty.");
-  if(!$("btn1").value.trim()) problems.push("Button 1 name is empty.");
-  if(!$("btn2").value.trim()) problems.push("Button 2 name is empty.");
-  if(!$("btn3").value.trim()) problems.push("Button 3 name is empty.");
-  if(!dataset || !dataset.filename || !dataset.total_rows) problems.push("Upload an Excel/CSV file first.");
-  if(!selectedIds.length) problems.push("No ID selected — open Switch and tick at least one ID.");
-  return problems;
+inheritFromASiteLocal(false);
+const problems = [];
+if(!$("bot").value.trim()) problems.push("Bot username is empty.");
+if(!$("btn1").value.trim()) problems.push("Button 1 name is empty.");
+if(!$("btn2").value.trim()) problems.push("Button 2 name is empty.");
+if(!$("btn3").value.trim()) problems.push("Button 3 name is empty.");
+if(!dataset || !dataset.filename || !dataset.total_rows) problems.push("Upload an Excel/CSV file first.");
+if(!selectedIds.length) problems.push("No ID selected — open Switch and tick at least one ID.");
+return problems;
 }
 $("runBtn").addEventListener("click", async () => {
-  const problems = validateBeforeRun();
-  if(problems.length){
-    $("runWarn").textContent = "⚠ " + problems.join(" ");
-    pushLog("Could not start: " + problems.join(" "));
-    return;
-  }
-  $("runWarn").textContent = "";
-  try{
-    saveSettings();
-    await saveConfigToBackend();
-    $("apiHash").value = "";
-    const data = await api("/api/details/run", { method:"POST", json:{
-      bot: $("bot").value.trim(), steps: buildSteps(), has_header: false, reply_wait: 5
-    }});
-    pushLog(data.message);
-    refreshStatus(); pollLogs();
-  }catch(err){ $("runWarn").textContent = "⚠ " + err.message; pushLog(err.message); }
+const problems = validateBeforeRun();
+if(problems.length){
+$("runWarn").textContent = "⚠ " + problems.join(" ");
+pushLog("Could not start: " + problems.join(" "));
+return;
+}
+$("runWarn").textContent = "";
+try{
+saveSettings();
+await saveConfigToBackend();
+$("apiHash").value = "";
+const data = await api("/api/details/run", { method:"POST", json:{
+bot: $("bot").value.trim(), steps: buildSteps(), has_header: false, reply_wait: 5
+}});
+pushLog(data.message);
+refreshStatus(); pollLogs();
+}catch(err){ $("runWarn").textContent = "⚠ " + err.message; pushLog(err.message); }
 });
 $("stopBtn").addEventListener("click", async () => {
-  try{ pushLog((await api("/api/details/run/stop", { method:"POST", json:{} })).message); }
-  catch(err){ pushLog(err.message); }
+try{ pushLog((await api("/api/details/run/stop", { method:"POST", json:{} })).message); }
+catch(err){ pushLog(err.message); }
 });
 async function downloadExcel(path, fallbackName, emptyMsg, doneMsg){
-  try{
-    const res = await fetch(API_BASE + path);
-    if(!res.ok){
-      let msg = emptyMsg;
-      try{ const data = await res.json(); if(data.detail) msg = data.detail; }catch(e){}
-      throw new Error(msg);
-    }
-    const blob = await res.blob();
-    let filename = fallbackName;
-    const disposition = res.headers.get("Content-Disposition") || "";
-    const match = disposition.match(/filename="?([^";]+)"?/);
-    if(match) filename = match[1];
-    const a = document.createElement("a");
-    a.href = URL.createObjectURL(blob);
-    a.download = filename;
-    a.click();
-    URL.revokeObjectURL(a.href);
-    pushLog(doneMsg);
-    refreshStatus();
-  }catch(err){ $("runWarn").textContent = "⚠ " + err.message; pushLog(err.message); }
+try{
+const res = await fetch(API_BASE + path);
+if(!res.ok){
+let msg = emptyMsg;
+try{ const data = await res.json(); if(data.detail) msg = data.detail; }catch(e){}
+throw new Error(msg);
+}
+const blob = await res.blob();
+let filename = fallbackName;
+const disposition = res.headers.get("Content-Disposition") || "";
+const match = disposition.match(/filename="?([^";]+)"?/);
+if(match) filename = match[1];
+const a = document.createElement("a");
+a.href = URL.createObjectURL(blob);
+a.download = filename;
+a.click();
+URL.revokeObjectURL(a.href);
+pushLog(doneMsg);
+refreshStatus();
+}catch(err){ $("runWarn").textContent = "⚠ " + err.message; pushLog(err.message); }
 }
 $("downloadApproved").addEventListener("click", () =>
-  downloadExcel("/api/details/approved/download.xlsx", "approved.xlsx",
-    "No approved usernames yet.", "Approved usernames downloaded — list cleared."));
+downloadExcel("/api/details/approved/download.xlsx", "approved.xlsx",
+"No approved usernames yet.", "Approved usernames downloaded — list cleared."));
 $("downloadRejected").addEventListener("click", () =>
-  downloadExcel("/api/details/rejected/download.xlsx", "rejected.xlsx",
-    "No rejected usernames yet.", "Rejected usernames downloaded."));
-
+downloadExcel("/api/details/rejected/download.xlsx", "rejected.xlsx",
+"No rejected usernames yet.", "Rejected usernames downloaded."));
 /* ---------- live status polling ---------- */
 function renderLive(s){
-  const run = s.run || {};
-  const running = !!run.running;
-  const other = s.other_run || {};
-  runActive = running || !!other.running;
-  ownRunning = running;
-  ownPaused = !running && !!(run.can_resume || run.user_paused);
-  if(s.selection){
-    selectedIds = s.selection.selected_ids || [];
-    selectionMode = s.selection.mode || selectionMode;
-  }
-  otherBusyIds = other.account_ids || [];
-  otherLabel = other.label || "other website";
-  renderIdSelection();
-  $("deleteFile").disabled = running || !(dataset && dataset.filename);
-  $("switchBtn").disabled = runActive;
-  $("logoutProfile").disabled = runActive;
-  if($("switcherModal").classList.contains("show")) renderAccountList();
-  const approvalWait = running && !!run.approval_wait;
-  const approvalElapsed = approvalWait ? Math.max(0, run.approval_wait_elapsed || 0) : 0;
-  const approvalClock = Math.floor(approvalElapsed / 60) + ":" + String(approvalElapsed % 60).padStart(2, "0");
-  const approvalTarget = run.approval_wait_target || "";
-  const paused = running && !!run.paused;
-  const userPaused = !running && !!run.user_paused;
-  $("liveDot").className = "dot" + (paused || userPaused ? " paused" : running ? " on" : "");
-  const banner = $("pausedBanner");
-  if(approvalWait){
-    banner.textContent = approvalTarget
-      ? `⏳ All rows finished — waiting for the last username (${approvalTarget}) to be approved… ${approvalClock} so far. Approved usernames appear below the live log. Press End wait to stop early.`
-      : `⏳ All rows finished — waiting for approvals… ${approvalClock} so far. Approved usernames appear below the live log. Press End wait to stop.`;
-    banner.className = "paused-banner show";
-  }else if(paused){
-    banner.textContent = `⏳ Bot asked to wait — paused for ${run.wait_remaining ?? 0} more seconds, then it will resume from where it stopped.`;
-    banner.className = "paused-banner show";
-  }else{
-    banner.textContent = "";
-    banner.className = "paused-banner";
-  }
-  const overlapIds = selectedIds.filter(id => otherBusyIds.includes(id));
-  $("runBtn").disabled = running || !selectedIds.length || overlapIds.length > 0;
-  if(!running && overlapIds.length){
-    const names = overlapIds.map(id => {
-      const a = accounts.find(x => x.id === id);
-      return a ? (a.name || (a.username ? "@" + a.username : "") || a.phone_masked || id) : id;
-    }).join(", ");
-    $("runWarn").textContent = "⚠ " + names + " — this ID is already used by the " +
-      otherLabel + ", which " + (other.running ? "is running" : "is paused mid-work") +
-      ". Untick it in Switch or finish that work first. Both websites can run at the same time only with different IDs.";
-  }else if(!running && !selectedIds.length && accounts.length){
-    $("runWarn").textContent = "⚠ No ID selected — open Switch and tick at least one ID.";
-  }
-  $("runBtn").textContent = approvalWait ? "⏳ Waiting for approvals…" : running ? "▶ Running…" : userPaused ? "▶ Resume" : "▶ Start";
-  $("stopBtn").disabled = !running || !!run.stop_requested;
-  $("stopBtn").textContent = approvalWait
-    ? (run.stop_requested ? "■ Ending wait…" : "■ End wait")
-    : running && run.stop_requested ? "■ Pausing…" : "■ Stop";
-  const totalRows = run.total_rows || (dataset ? dataset.total_rows : 0) || 0;
-  const totalMessages = run.total_messages || (totalRows ? totalRows * 7 : 0);
-  const sent = run.sent || 0;
-  if(approvalWait){
-    $("liveStatus").textContent = approvalTarget
-      ? `⏳ Waiting for last username (${approvalTarget})… ${approvalClock}`
-      : `⏳ Waiting for approvals… ${approvalClock}`;
-  }else if(paused){
-    $("liveStatus").textContent = `⏳ Waiting — ${run.wait_remaining ?? 0} more seconds…`;
-  }else if(running && run.stop_requested){
-    $("liveStatus").textContent = "⏸ Pausing…";
-  }else if(running){
-    $("liveStatus").textContent = "▶ Running…";
-  }else if(userPaused){
-    $("liveStatus").textContent = `⏸ Paused at row ${run.resume_row ?? "?"}, ${run.resume_step_label || "next step"} — press Resume to continue from here.`;
-  }else if(run.finished_at){
-    $("liveStatus").textContent = `Finished (${run.finished_at}).` + (run.error ? " Problem: " + run.error : "");
-  }else{
-    $("liveStatus").textContent = "Not started yet.";
-  }
-  $("liveRow").textContent = totalRows
-    ? `${run.current_row || (userPaused ? run.resume_row : null) || (running ? "…" : "—")} / ${totalRows}`
-    : "—";
-  const stepLabel = run.current_step_label
-    || (run.current_step ? STEP_LABELS[run.current_step - 1] || (run.current_step + " step") : "");
-  $("liveStep").textContent = approvalWait ? "Waiting for approvals"
-    : running && stepLabel ? stepLabel
-    : userPaused ? (run.resume_step_label || "—")
-    : (running ? "Starting…" : "—");
-  $("liveSent").textContent = run.last_sent || "—";
-  $("liveReply").textContent = run.last_reply
-    ? run.last_reply + (run.last_reply_time ? `  (${run.last_reply_time})` : "")
-    : "—";
-  const note = run.rotation_note || "";
-  $("rotationNote").style.display = note ? "" : "none";
-  $("rotationNote").textContent = note;
-  const runAccounts = Array.isArray(run.accounts) ? run.accounts : [];
-  $("accountLive").innerHTML = runAccounts.map(a => {
-    const who = a.name || (a.username ? "@" + a.username : "") || a.phone_masked || "Account";
-    const where = a.row ? `Row ${a.row}${a.step_label ? " · " + a.step_label : ""}` : "—";
-    const state = a.state === "waiting"
-      ? `<span class="pill waiting">⏳ Waiting ${a.wait_remaining ?? 0}s</span>`
-      : a.state === "waiting_approvals" ? `<span class="pill waiting">⏳ Waiting for approvals ${approvalClock}</span>`
-      : a.state === "working" ? '<span class="pill working">▶ Working</span>'
-      : a.state === "paused" ? '<span class="pill paused">⏸ Paused</span>'
-      : a.state === "done" ? '<span class="pill done">✓ Done</span>'
-      : `<span class="pill">${esc(a.state || "")}</span>`;
-    return `<div class="account-row"><span class="who">${esc(who)}</span><span class="where">${esc(where)}</span>${state}</div>`;
-  }).join("");
-  const pct = totalMessages ? Math.min(100, Math.round(sent * 100 / totalMessages)) : 0;
-  $("liveBar").style.width = pct + "%";
-  const approvedNames = Array.isArray(s.approved_usernames) ? s.approved_usernames : [];
-  const approvedCount = s.approved_count || 0;
-  $("approvedBox").className = "approved-box" + (approvedNames.length || approvalWait ? " show" : "");
-  $("approvedTitle").textContent = `Approved usernames (${approvedNames.length})`;
-  $("approvedList").textContent = approvedNames.join("\n");
-  $("downloadApproved").disabled = !approvedCount;
-  $("downloadApproved").textContent =
-    `⬇ Download Excel — ${approvedCount} approved`;
-  const rejectedNames = Array.isArray(s.rejected_usernames) ? s.rejected_usernames : [];
-  const rejectedCount = s.rejected_count || 0;
-  $("rejectedBox").className = "rejected-box" + (rejectedNames.length || s.rejected_final ? " show" : "");
-  $("rejectedTitle").textContent = `Rejected (${rejectedNames.length})` +
-    (s.rejected_final ? "" : " — so far");
-  $("rejectedList").textContent = rejectedNames.join("\n");
-  $("downloadRejected").disabled = !rejectedCount;
-  $("downloadRejected").textContent =
-    `⬇ Download rejected Excel — ${rejectedCount} rejected`;
-  $("liveProgress").textContent = totalMessages
-    ? `Sent ${sent} / ${totalMessages} messages (${pct}%). Approved: ${approvedCount}. Rejected: ${rejectedCount}.`
-    : `Sent ${sent} messages. Approved: ${approvedCount}. Rejected: ${rejectedCount}.`;
+const run = s.run || {};
+const running = !!run.running;
+const other = s.other_run || {};
+runActive = running || !!other.running;
+ownRunning = running;
+ownPaused = !running && !!(run.can_resume || run.user_paused);
+if(s.selection){
+selectedIds = s.selection.selected_ids || [];
+selectionMode = s.selection.mode || selectionMode;
+}
+otherBusyIds = other.account_ids || [];
+otherLabel = other.label || "other website";
+renderIdSelection();
+$("deleteFile").disabled = running || !(dataset && dataset.filename);
+$("switchBtn").disabled = runActive;
+$("logoutProfile").disabled = runActive;
+if($("switcherModal").classList.contains("show")) renderAccountList();
+const approvalWait = running && !!run.approval_wait;
+const approvalElapsed = approvalWait ? Math.max(0, run.approval_wait_elapsed || 0) : 0;
+const approvalClock = Math.floor(approvalElapsed / 60) + ":" + String(approvalElapsed % 60).padStart(2, "0");
+const approvalTarget = run.approval_wait_target || "";
+const paused = running && !!run.paused;
+const userPaused = !running && !!run.user_paused;
+$("liveDot").className = "dot" + (paused || userPaused ? " paused" : running ? " on" : "");
+const _hs=$("headStatus");
+if(_hs){const _t=running?(paused?"Waiting":"Running"):userPaused?"Paused":"Idle";
+const _c="head-status"+(running?(paused?" wait":" run"):userPaused?" wait":"");
+if(_hs.className!==_c)_hs.className=_c;
+if(_hs.dataset.t!==_t){_hs.dataset.t=_t;_hs.innerHTML='<span class="dot'+(running?(paused?" paused":" on"):userPaused?" paused":"")+'"></span>'+_t;}}
+const banner = $("pausedBanner");
+if(approvalWait){
+banner.textContent = approvalTarget
+? `⏳ All rows finished — waiting for the last username (${approvalTarget}) to be approved… ${approvalClock} so far. Approved usernames appear below the live log. Press End wait to stop early.`
+: `⏳ All rows finished — waiting for approvals… ${approvalClock} so far. Approved usernames appear below the live log. Press End wait to stop.`;
+banner.className = "paused-banner show";
+}else if(paused){
+banner.textContent = `⏳ Bot asked to wait — paused for ${run.wait_remaining ?? 0} more seconds, then it will resume from where it stopped.`;
+banner.className = "paused-banner show";
+}else{
+banner.textContent = "";
+banner.className = "paused-banner";
+}
+const overlapIds = selectedIds.filter(id => otherBusyIds.includes(id));
+$("runBtn").disabled = running || !selectedIds.length || overlapIds.length > 0;
+if(!running && overlapIds.length){
+const names = overlapIds.map(id => {
+const a = accounts.find(x => x.id === id);
+return a ? (a.name || (a.username ? "@" + a.username : "") || a.phone_masked || id) : id;
+}).join(", ");
+$("runWarn").textContent = "⚠ " + names + " — this ID is already used by the " +
+otherLabel + ", which " + (other.running ? "is running" : "is paused mid-work") +
+". Untick it in Switch or finish that work first. Both websites can run at the same time only with different IDs.";
+}else if(!running && !selectedIds.length && accounts.length){
+$("runWarn").textContent = "⚠ No ID selected — open Switch and tick at least one ID.";
+}
+$("runBtn").textContent = approvalWait ? "⏳ Waiting for approvals…" : running ? "▶ Running…" : userPaused ? "▶ Resume" : "▶ Start";
+$("stopBtn").disabled = !running || !!run.stop_requested;
+$("stopBtn").textContent = approvalWait
+? (run.stop_requested ? "■ Ending wait…" : "■ End wait")
+: running && run.stop_requested ? "■ Pausing…" : "■ Stop";
+const totalRows = run.total_rows || (dataset ? dataset.total_rows : 0) || 0;
+const totalMessages = run.total_messages || (totalRows ? totalRows * 7 : 0);
+const sent = run.sent || 0;
+if(approvalWait){
+$("liveStatus").textContent = approvalTarget
+? `⏳ Waiting for last username (${approvalTarget})… ${approvalClock}`
+: `⏳ Waiting for approvals… ${approvalClock}`;
+}else if(paused){
+$("liveStatus").textContent = `⏳ Waiting — ${run.wait_remaining ?? 0} more seconds…`;
+}else if(running && run.stop_requested){
+$("liveStatus").textContent = "⏸ Pausing…";
+}else if(running){
+$("liveStatus").textContent = "▶ Running…";
+}else if(userPaused){
+$("liveStatus").textContent = `⏸ Paused at row ${run.resume_row ?? "?"}, ${run.resume_step_label || "next step"} — press Resume to continue from here.`;
+}else if(run.finished_at){
+$("liveStatus").textContent = `Finished (${run.finished_at}).` + (run.error ? " Problem: " + run.error : "");
+}else{
+$("liveStatus").textContent = "Not started yet.";
+}
+$("liveRow").textContent = totalRows
+? `${run.current_row || (userPaused ? run.resume_row : null) || (running ? "…" : "—")} / ${totalRows}`
+: "—";
+const stepLabel = run.current_step_label
+|| (run.current_step ? STEP_LABELS[run.current_step - 1] || (run.current_step + " step") : "");
+$("liveStep").textContent = approvalWait ? "Waiting for approvals"
+: running && stepLabel ? stepLabel
+: userPaused ? (run.resume_step_label || "—")
+: (running ? "Starting…" : "—");
+$("liveSent").textContent = run.last_sent || "—";
+$("liveReply").textContent = run.last_reply
+? run.last_reply + (run.last_reply_time ? `  (${run.last_reply_time})` : "")
+: "—";
+const note = run.rotation_note || "";
+$("rotationNote").style.display = note ? "" : "none";
+$("rotationNote").textContent = note;
+const runAccounts = Array.isArray(run.accounts) ? run.accounts : [];
+const _liveHtml = runAccounts.map(a => {
+const who = a.name || (a.username ? "@" + a.username : "") || a.phone_masked || "Account";
+const where = a.row ? `Row ${a.row}${a.step_label ? " · " + a.step_label : ""}` : "—";
+const state = a.state === "waiting"
+? `<span class="pill waiting">⏳ Waiting ${a.wait_remaining ?? 0}s</span>`
+: a.state === "waiting_approvals" ? `<span class="pill waiting">⏳ Waiting for approvals ${approvalClock}</span>`
+: a.state === "working" ? '<span class="pill working">▶ Working</span>'
+: a.state === "paused" ? '<span class="pill paused">⏸ Paused</span>'
+: a.state === "done" ? '<span class="pill done">✓ Done</span>'
+: `<span class="pill">${esc(a.state || "")}</span>`;
+return `<div class="account-row"><span class="who">${esc(who)}</span><span class="where">${esc(where)}</span>${state}</div>`;
+}).join("");
+if(_liveHtml!==renderLive._lh){renderLive._lh=_liveHtml;$("accountLive").innerHTML=_liveHtml;}
+const pct = totalMessages ? Math.min(100, Math.round(sent * 100 / totalMessages)) : 0;
+$("liveBar").style.width = pct + "%";
+const approvedNames = Array.isArray(s.approved_usernames) ? s.approved_usernames : [];
+const approvedCount = s.approved_count || 0;
+$("approvedBox").className = "approved-box" + (approvedNames.length || approvalWait ? " show" : "");
+$("approvedTitle").textContent = `Approved usernames (${approvedNames.length})`;
+setText("approvedList", approvedNames.join("\n"));
+$("downloadApproved").disabled = !approvedCount;
+$("downloadApproved").textContent =
+`⬇ Download Excel — ${approvedCount} approved`;
+const rejectedNames = Array.isArray(s.rejected_usernames) ? s.rejected_usernames : [];
+const rejectedCount = s.rejected_count || 0;
+$("rejectedBox").className = "rejected-box" + (rejectedNames.length || s.rejected_final ? " show" : "");
+$("rejectedTitle").textContent = `Rejected (${rejectedNames.length})` +
+(s.rejected_final ? "" : " — so far");
+setText("rejectedList", rejectedNames.join("\n"));
+$("downloadRejected").disabled = !rejectedCount;
+$("downloadRejected").textContent =
+`⬇ Download rejected Excel — ${rejectedCount} rejected`;
+$("liveProgress").textContent = totalMessages
+? `Sent ${sent} / ${totalMessages} messages (${pct}%). Approved: ${approvedCount}. Rejected: ${rejectedCount}.`
+: `Sent ${sent} messages. Approved: ${approvedCount}. Rejected: ${rejectedCount}.`;
 }
 async function refreshStatus(){
-  try{
-    const s = await api("/api/details/status");
-    if(s.telegram){
-      $("telegramStatus").textContent = telegramStateText(s.telegram.state, s.telegram.phone_masked)
-        + (s.telegram.error ? " (" + s.telegram.error + ")" : "");
-      renderTelegram(s.telegram);
-    }
-    if(s.dataset) { dataset = s.dataset; showDataset(); }
-    renderLive(s);
-  }catch(err){
-    if($("profileCard").style.display === "none") $("loginCard").style.display = "";
-    if(IS_PAGES) $("telegramStatus").textContent = "⚠ " + BACKEND_HINT;
-    /* backend off — will retry silently */
-  }
+try{
+const s = await api("/api/details/status");
+if(s.telegram){
+$("telegramStatus").textContent = telegramStateText(s.telegram.state, s.telegram.phone_masked)
++ (s.telegram.error ? " (" + s.telegram.error + ")" : "");
+renderTelegram(s.telegram);
+}
+if(s.dataset) { dataset = s.dataset; showDataset(); }
+renderLive(s);
+}catch(err){
+if($("profileCard").style.display === "none") $("loginCard").style.display = "";
+if(IS_PAGES) $("telegramStatus").textContent = "⚠ " + BACKEND_HINT;
+/* backend off — will retry silently */
+}
 }
 async function pollLogs(){
-  try{
-    const data = await api("/api/details/logs?since=" + lastLogId);
-    for(const entry of data.logs){
-      lastLogId = Math.max(lastLogId, entry.id);
-      pushLog(`[${entry.time}] ${entry.message}`);
-    }
-  }catch(err){}
+try{
+const data = await api("/api/details/logs?since=" + lastLogId);
+if(data.logs.length){
+for(const entry of data.logs){
+lastLogId = Math.max(lastLogId, entry.id);
+logLines.push(`[${entry.time}] ${entry.message}`);
+}
+if(logLines.length>300)logLines.splice(0,logLines.length-300);
+renderLog();
+}
+}catch(err){}
 }
 let workCleanedOnLoad = false;
 async function cleanupWorkOnLoad(){
-  // Refresh AFTER work finishes deletes the work data (Excel file,
-  // approved usernames, log). Login and button texts stay. Refresh
-  // during a run or while paused mid-work deletes nothing.
-  if(workCleanedOnLoad) return;
-  workCleanedOnLoad = true;
-  try{
-    const s = await api("/api/details/status");
-    const run = s.run || {};
-    if(run.running || run.approval_wait || run.can_resume || run.user_paused) return;
-    if(!s.work_finished && !run.finished_at) return;
-    await api("/api/details/work/cleanup", { method:"POST", json:{} });
-  }catch(err){ /* old backend / offline — nothing to clean */ }
+// Refresh after finish cleans work data; mid-run/paused keeps it.
+if(workCleanedOnLoad) return;
+workCleanedOnLoad = true;
+try{
+const s = await api("/api/details/status");
+const run = s.run || {};
+if(run.running || run.approval_wait || run.can_resume || run.user_paused) return;
+if(!s.work_finished && !run.finished_at) return;
+await api("/api/details/work/cleanup", { method:"POST", json:{} });
+}catch(err){ /* old backend / offline — nothing to clean */ }
 }
 async function init(){
-  const hadLocal = loadSettings();
-  await cleanupWorkOnLoad();
-  await refreshStatus();
-  try{
-    const cfg = await api("/api/details/config");
-    if(cfg.api_id) $("apiId").value = cfg.api_id;
-    if(cfg.phone) $("phone").value = cfg.phone;
-    if(cfg.api_hash_set) $("apiHashHint").textContent = "API hash is saved in the backend — only type a new one to change it.";
-    if(!hadLocal && Array.isArray(cfg.steps) && cfg.steps.length){
-      applySteps(cfg.steps);
-      if(cfg.bot && !$("bot").value.trim()) $("bot").value = cfg.bot;
-      const w = cfg.steps.find(s => s && s.wait !== undefined);
-      if(w && settingsIncomplete()) $("wait").value = Number(w.wait) || 0;
-      saveSettings();
-    }
-    if(settingsIncomplete()){
-      /* Still blank (e.g. different browser): copy from the A-column
-         site's backend config, empty fields only. */
-      try{
-        const aCfg = await api("/api/config");
-        const src = { bot: aCfg.bot, steps: aCfg.steps };
-        if(!hadLocal && Array.isArray(aCfg.steps)){
-          const w = aCfg.steps.find(s => s && s.wait !== undefined);
-          if(w) src.wait = Number(w.wait) || 0;
-        }
-        if(fillEmptySettings(src, !hadLocal)) saveSettings();
-      }catch(e){ /* A config unavailable — warning stays as before */ }
-    }
-    const ds = await api("/api/details/dataset");
-    dataset = ds.dataset;
-    showDataset();
-  }catch(err){ pushLog(err.message); }
-  pollLogs();
+const hadLocal = loadSettings();
+await cleanupWorkOnLoad();
+await refreshStatus();
+try{
+const cfg = await api("/api/details/config");
+if(cfg.api_id) $("apiId").value = cfg.api_id;
+if(cfg.phone) $("phone").value = cfg.phone;
+if(cfg.api_hash_set) $("apiHashHint").textContent = "API hash is saved in the backend — only type a new one to change it.";
+if(!hadLocal && Array.isArray(cfg.steps) && cfg.steps.length){
+applySteps(cfg.steps);
+if(cfg.bot && !$("bot").value.trim()) $("bot").value = cfg.bot;
+const w = cfg.steps.find(s => s && s.wait !== undefined);
+if(w && settingsIncomplete()) $("wait").value = Number(w.wait) || 0;
+saveSettings();
+}
+if(settingsIncomplete()){
+/* Still blank (e.g. different browser): copy from the A-column
+site's backend config, empty fields only. */
+try{
+const aCfg = await api("/api/config");
+const src = { bot: aCfg.bot, steps: aCfg.steps };
+if(!hadLocal && Array.isArray(aCfg.steps)){
+const w = aCfg.steps.find(s => s && s.wait !== undefined);
+if(w) src.wait = Number(w.wait) || 0;
+}
+if(fillEmptySettings(src, !hadLocal)) saveSettings();
+}catch(e){ /* A config unavailable — warning stays as before */ }
+}
+const ds = await api("/api/details/dataset");
+dataset = ds.dataset;
+showDataset();
+}catch(err){ pushLog(err.message); }
+pollLogs();
 }
 init();
-setInterval(refreshStatus, 1000);
-setInterval(pollLogs, 1000);
+/* Adaptive polling: 1s running, 3s idle, paused when hidden. */
+let polling=false;
+async function pollLoop(){
+if(!polling && !document.hidden){
+polling=true;
+try{ await Promise.all([refreshStatus(),pollLogs()]); }catch(e){}
+polling=false;
+}
+setTimeout(pollLoop, runActive ? 1000 : 3000);
+}
+setTimeout(pollLoop, 1000);
+document.addEventListener("visibilitychange",()=>{ if(!document.hidden){ refreshStatus(); pollLogs(); } });
 </script>
 </body>
 </html>
