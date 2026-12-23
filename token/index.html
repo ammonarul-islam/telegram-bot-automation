@@ -1,0 +1,341 @@
+<!doctype html>
+<html lang="bn">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Token Extractor</title>
+<link rel="manifest" href="manifest.webmanifest">
+<meta name="theme-color" content="#0b1220">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Token">
+<link rel="icon" type="image/svg+xml" href="icon.svg">
+<link rel="apple-touch-icon" href="icon.svg">
+<style>
+:root{--bg:#0b1220;--card:#131c2e;--card2:#0e1626;--line:#22304a;--line2:#2c3d5c;--text:#e8eef7;--muted:#93a4bd;--accent:#22c55e;--accent2:#2dd4bf;--red:#f87171;--radius:18px}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+body{font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;margin:0;color:var(--text);overflow-x:hidden;background:radial-gradient(900px 420px at 85% -120px,rgba(45,212,191,.16),transparent 60%),radial-gradient(700px 380px at -10% 0,rgba(59,130,246,.14),transparent 55%),var(--bg)}
+main{max-width:760px;width:100%;margin:0 auto;padding:18px 14px 40px}
+.page-head{display:flex;align-items:center;justify-content:space-between;gap:12px;margin:2px 2px 14px}
+h1{font-size:23px;font-weight:800;letter-spacing:-.02em;margin:0;line-height:1.2}
+.page-sub{color:var(--muted);font-size:13px;margin:3px 0 0}
+.site-badge{flex:0 0 auto;font-weight:800;font-size:14px;letter-spacing:.06em;color:#06281a;background:linear-gradient(135deg,var(--accent2),var(--accent));border-radius:999px;padding:7px 14px;box-shadow:0 6px 18px rgba(34,197,94,.35)}
+.card{background:linear-gradient(180deg,rgba(255,255,255,.025),transparent 55%),var(--card);border:1px solid var(--line);border-radius:var(--radius);padding:16px;margin-bottom:12px;max-width:100%;min-width:0;overflow:hidden;box-shadow:0 10px 28px rgba(0,0,0,.28)}
+label{display:block;font-size:12.5px;font-weight:700;letter-spacing:.04em;text-transform:uppercase;color:var(--muted);margin:0 0 8px}
+textarea{width:100%;min-height:170px;resize:vertical;background:var(--card2);color:var(--text);border:1px solid var(--line2);border-radius:12px;padding:12px 13px;font-size:14px;line-height:1.5;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;outline:none}
+textarea:focus{border-color:var(--accent);box-shadow:0 0 0 3px rgba(34,197,94,.22)}
+textarea::placeholder{color:#5b6d88}
+.stats{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin:12px 0 0}
+.stat{background:var(--card2);border:1px solid var(--line);border-radius:12px;padding:9px 6px;text-align:center;min-width:0}
+.stat b{display:block;font-size:19px;line-height:1.15}
+.stat span{font-size:11px;color:var(--muted)}
+.stat.ok b{color:var(--accent)} .stat.bad b{color:var(--red)}
+.verify{margin-top:10px;font-size:13px;font-weight:700;border-radius:10px;padding:9px 11px;display:none}
+.verify.ok{display:block;background:rgba(34,197,94,.13);color:#86efac;border:1px solid rgba(34,197,94,.45)}
+.verify.bad{display:block;background:rgba(248,113,113,.12);color:#fca5a5;border:1px solid rgba(248,113,113,.5)}
+.btns{display:grid;grid-template-columns:1fr;gap:9px;margin-top:12px}
+.btns2{display:grid;grid-template-columns:1fr 1fr;gap:9px}
+button{border:0;border-radius:13px;padding:14px 12px;font-size:15.5px;font-weight:800;cursor:pointer;font-family:inherit}
+button:disabled{opacity:.45;cursor:default}
+.copy{background:linear-gradient(135deg,var(--accent2),var(--accent));color:#06281a;box-shadow:0 8px 20px rgba(34,197,94,.3)}
+.ghost{background:var(--card2);color:var(--text);border:1px solid var(--line2)}
+.rows{margin:0;padding:0;list-style:none;counter-reset:r}
+.rows li{display:flex;gap:9px;align-items:flex-start;padding:8px 4px;border-bottom:1px solid var(--line);font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12.5px;line-height:1.45;word-break:break-all;min-width:0}
+.rows li:last-child{border-bottom:0}
+.rows li::before{counter-increment:r;content:counter(r);flex:0 0 30px;text-align:right;color:var(--muted);font-size:11.5px;padding-top:2px}
+.rows .val{flex:1;min-width:0}
+.badge{flex:0 0 auto;font-family:system-ui,sans-serif;font-size:10.5px;font-weight:800;color:#fecaca;background:rgba(248,113,113,.16);border:1px solid rgba(248,113,113,.55);border-radius:999px;padding:2px 8px;margin-top:1px}
+.empty{color:var(--muted);font-size:13.5px;text-align:center;padding:14px 6px}
+.more{width:100%;margin-top:10px}
+h2{font-size:15px;font-weight:800;margin:0 0 10px;display:flex;align-items:center;gap:9px}
+h2::after{content:"";flex:1;height:1px;background:linear-gradient(90deg,var(--line2),transparent)}
+@media(max-width:420px){.stats{grid-template-columns:repeat(2,1fr)}h1{font-size:21px}}
+</style>
+</head>
+<body>
+<main>
+  <div class="page-head">
+    <div>
+      <h1>Token Extractor</h1>
+      <p class="page-sub">সব কাজ এই browser-এই হয় — কিছু পাঠানো বা save হয় না।</p>
+    </div>
+    <div class="site-badge">TOKEN</div>
+  </div>
+
+  <section class="card">
+    <label for="input">Cookies paste করো</label>
+    <textarea id="input" spellcheck="false" placeholder="auth_token=...;&#10;&#10;auth_token=...;"></textarea>
+    <div class="stats">
+      <div class="stat"><b id="stPaste">0</b><span>Paste record</span></div>
+      <div class="stat"><b id="stOut">0</b><span>Output row</span></div>
+      <div class="stat ok"><b id="stFound">0</b><span>Token পাওয়া</span></div>
+      <div class="stat bad"><b id="stMissing">0</b><span>Token নাই</span></div>
+    </div>
+    <div class="verify" id="verify"></div>
+    <div class="btns">
+      <button class="copy" id="copyBtn" disabled>Sheet-এর জন্য Copy করো (0 row)</button>
+      <div class="btns2">
+        <button class="ghost" id="dlBtn" disabled>⬇ Download .txt</button>
+        <button class="ghost" id="clearBtn">Clear</button>
+      </div>
+    </div>
+  </section>
+
+  <section class="card">
+    <h2>Result</h2>
+    <div class="empty" id="empty">Paste করলেই result এখানে আসবে।</div>
+    <ol class="rows" id="rows"></ol>
+    <button class="ghost more" id="moreBtn" style="display:none">আরও দেখাও</button>
+  </section>
+</main>
+
+<script>
+"use strict";
+/* ---------- Parser (dummy-tested; nothing leaves the browser) ---------- */
+function extractToken(raw){
+  if(raw==null) return null;
+  if(typeof raw==="object"){
+    var t=jsonToken(raw);
+    return t||null;
+  }
+  var s=String(raw);
+  var m=s.match(/auth_token\s*=\s*"?([^;\s"',\]}]+)/i);
+  if(m && m[1]) return m[1];
+  m=s.match(/"?auth_token"?\s*:\s*"([^"]+)"/i);
+  if(m && m[1]) return m[1];
+  // cookies.txt line: name is field 6, value field 7
+  var lines=s.split(/\r?\n/);
+  for(var i=0;i<lines.length;i++){
+    var f=lines[i].replace(/^#HttpOnly_/,"").split("\t");
+    if(f.length>=7 && f[5].trim().toLowerCase()==="auth_token" && f[6].trim()) return f[6].trim();
+  }
+  // bare token pasted alone
+  var one=s.trim().replace(/^["']|["']$/g,"");
+  if(/^[A-Za-z0-9_\-]{32,}$/.test(one)) return one;
+  return null;
+}
+function jsonToken(v){
+  if(Array.isArray(v)){
+    for(var i=0;i<v.length;i++){var t=jsonToken(v[i]);if(t)return t;}
+    return null;
+  }
+  if(v && typeof v==="object"){
+    if(typeof v.name==="string" && v.name.toLowerCase()==="auth_token" && v.value) return String(v.value);
+    if(v.auth_token) return String(v.auth_token);
+    for(var k in v){var t2=jsonToken(v[k]);if(t2)return t2;}
+  }
+  return null;
+}
+function sanitizeCell(s){
+  return String(s).replace(/[\t\r\n]+/g," ").trim();
+}
+function makeRecord(raw){
+  var token=extractToken(raw);
+  var rawText=(typeof raw==="object")?JSON.stringify(raw):String(raw).trim();
+  return {raw:rawText,token:token,output:token?token:sanitizeCell(rawText)};
+}
+/* Split top-level JSON values; returns null if input is not pure JSON values. */
+function jsonGroups(text){
+  var s=text.trim(); if(!s || (s[0]!=="[" && s[0]!=="{")) return null;
+  var vals=[],i=0,n=s.length;
+  while(i<n){
+    while(i<n && /[\s,;]/.test(s[i])) i++;
+    if(i>=n) break;
+    if(s[i]!=="[" && s[i]!=="{") return null;
+    var depth=0,inStr=false,esc=false,start=i,ok=false;
+    for(;i<n;i++){
+      var c=s[i];
+      if(inStr){ if(esc)esc=false; else if(c==="\\")esc=true; else if(c==='"')inStr=false; continue; }
+      if(c==='"')inStr=true;
+      else if(c==="["||c==="{")depth++;
+      else if(c==="]"||c==="}"){depth--;if(depth===0){i++;ok=true;break;}}
+    }
+    if(!ok) return null;
+    try{vals.push(JSON.parse(s.slice(start,i)));}catch(e){return null;}
+  }
+  return vals.length?vals:null;
+}
+function jsonRecords(vals){
+  if(vals.length===1 && Array.isArray(vals[0])){
+    var a=vals[0];
+    if(a.length===0) return [];
+    var allCookieObjs=a.every(function(x){return x&&typeof x==="object"&&!Array.isArray(x)&&typeof x.name==="string"&&"value" in x;});
+    if(allCookieObjs) return [makeRecord(a)];           // one account, Cookie-Editor export
+    return a.map(makeRecord);                            // array of accounts/strings
+  }
+  return vals.map(makeRecord);
+}
+function isSeparator(line){return /^[-=_*.\s]{3,}$/.test(line);}
+function isCookiesTxtLine(line){
+  var f=line.replace(/^#HttpOnly_/,"").split("\t");
+  return f.length>=7;
+}
+function splitJoined(line){
+  // Several records joined on one line: split before each auth_token= after the first.
+  var idx=[],re=/auth_token\s*=/gi,m;
+  while((m=re.exec(line))!==null) idx.push(m.index);
+  if(idx.length<=1) return [line];
+  var parts=[];
+  for(var i=0;i<idx.length;i++){
+    var start=(i===0)?0:idx[i];
+    var end=(i+1<idx.length)?idx[i+1]:line.length;
+    var part=line.slice(start,end).replace(/[;\s]+$/,"").trim();
+    if(part) parts.push(part);
+  }
+  return parts;
+}
+function segmentLines(text){
+  var rawLines=text.split(/\r?\n/);
+  var blocks=[],cur=[];
+  rawLines.forEach(function(l){
+    if(l.trim()===""){ if(cur.length){blocks.push(cur);cur=[];} }
+    else if(!isSeparator(l.trim())) cur.push(l.trim());
+  });
+  if(cur.length) blocks.push(cur);
+  var allLines=[];
+  blocks.forEach(function(b){allLines=allLines.concat(b);});
+  if(!allLines.length) return [];
+
+  // cookies.txt: blank-separated groups, each group one account
+  if(allLines.some(isCookiesTxtLine) && allLines.every(function(l){return isCookiesTxtLine(l)||l[0]==="#";})){
+    return blocks.map(function(b){return b.join("\n");});
+  }
+  // Multi-line blank blocks of cookie fragments = one account per block,
+  // unless a block clearly holds several standalone records.
+  var multiBlocks=blocks.some(function(b){return b.length>1;});
+  if(multiBlocks){
+    var blockOk=blocks.every(function(b){
+      var tokens=b.join("\n").match(/auth_token\s*=/gi);
+      if(tokens && tokens.length>1) return false;
+      var standalone=b.filter(function(l){
+        return /^["']/.test(l)||l.indexOf("\t")>=0||l.indexOf("|")>=0||
+               (l.match(/=/g)||[]).length>=2;
+      });
+      var fragments=b.every(function(l){return l.indexOf("=")>=0;});
+      return fragments && standalone.length<=1;
+    });
+    if(blockOk) return blocks.map(function(b){return b.join("\n");});
+  }
+  // Default: one record per non-blank line (joined records split further).
+  var out=[];
+  allLines.forEach(function(l){ splitJoined(l).forEach(function(p){out.push(p);}); });
+  return out;
+}
+function parseRecords(text){
+  if(!text || !text.trim()) return [];
+  var vals=jsonGroups(text);
+  if(vals) return jsonRecords(vals);
+  return segmentLines(text).map(makeRecord);
+}
+/* Independent count: a separate route from the output rows. */
+function independentCount(text){
+  if(!text || !text.trim()) return 0;
+  var vals=jsonGroups(text);
+  if(vals){
+    if(vals.length===1 && Array.isArray(vals[0])){
+      var a=vals[0];
+      var allCookieObjs=a.length&&a.every(function(x){return x&&typeof x==="object"&&!Array.isArray(x)&&typeof x.name==="string"&&"value" in x;});
+      return allCookieObjs?1:a.length;
+    }
+    return vals.length;
+  }
+  var lines=text.split(/\r?\n/).map(function(l){return l.trim();})
+    .filter(function(l){return l!==""&&!isSeparator(l);});
+  if(lines.some(isCookiesTxtLine) && lines.every(function(l){return isCookiesTxtLine(l)||l[0]==="#";})){
+    return text.split(/\n\s*\n/).filter(function(b){return b.trim()!=="";}).length;
+  }
+  var count=0;
+  lines.forEach(function(l){
+    var occ=(l.match(/auth_token\s*=/gi)||[]).length;
+    count+=Math.max(1,occ);
+  });
+  // Wrapped fragment blocks: several lines, one token, blank-separated blocks.
+  var blocks=text.split(/\n\s*\n/).filter(function(b){return b.trim()!=="";});
+  if(blocks.length>1 && blocks.every(function(b){
+       var bl=b.split(/\r?\n/).filter(function(l){return l.trim()!=="";});
+       var occ=(b.match(/auth_token\s*=/gi)||[]).length;
+       return occ<=1 && bl.every(function(l){return (l.match(/=/g)||[]).length<=1 && l.indexOf("\t")<0;});
+     })){
+    return blocks.length;
+  }
+  return count;
+}
+if(typeof module!=="undefined" && module.exports){
+  module.exports={parseRecords:parseRecords,independentCount:independentCount,extractToken:extractToken};
+}
+
+/* ---------- UI ---------- */
+if(typeof document!=="undefined"){
+  var input=document.getElementById("input"),rowsEl=document.getElementById("rows"),
+      emptyEl=document.getElementById("empty"),copyBtn=document.getElementById("copyBtn"),
+      dlBtn=document.getElementById("dlBtn"),clearBtn=document.getElementById("clearBtn"),
+      moreBtn=document.getElementById("moreBtn"),verifyEl=document.getElementById("verify");
+  var records=[],shown=100;
+  function render(){
+    var paste=independentCount(input.value);
+    var found=records.filter(function(r){return r.token;}).length;
+    var missing=records.length-found;
+    document.getElementById("stPaste").textContent=paste;
+    document.getElementById("stOut").textContent=records.length;
+    document.getElementById("stFound").textContent=found;
+    document.getElementById("stMissing").textContent=missing;
+    copyBtn.textContent="Sheet-এর জন্য Copy করো ("+records.length+" row)";
+    copyBtn.disabled=dlBtn.disabled=records.length===0;
+    if(!input.value.trim()){verifyEl.className="verify";verifyEl.textContent="";}
+    else if(paste===records.length){
+      verifyEl.className="verify ok";
+      verifyEl.textContent="✓ হিসাব মিলেছে — paste "+paste+" record, output "+records.length+" row।";
+    }else{
+      verifyEl.className="verify bad";
+      verifyEl.textContent="⚠ হিসাব মিলছে না — paste "+paste+" record, output "+records.length+" row।";
+    }
+    emptyEl.style.display=records.length?"none":"block";
+    var html="";
+    records.slice(0,shown).forEach(function(r){
+      html+="<li><span class=\"val\"></span>"+(r.token?"":"<span class=\"badge\">token নাই</span>")+"</li>";
+    });
+    rowsEl.innerHTML=html;
+    var vals=rowsEl.querySelectorAll(".val");
+    records.slice(0,shown).forEach(function(r,i){vals[i].textContent=r.output;});
+    if(records.length>shown){
+      moreBtn.style.display="block";
+      moreBtn.textContent="আরও দেখাও ("+(records.length-shown)+" বাকি)";
+    }else moreBtn.style.display="none";
+  }
+  var timer=null;
+  input.addEventListener("input",function(){
+    clearTimeout(timer);
+    timer=setTimeout(function(){records=parseRecords(input.value);shown=100;render();},120);
+  });
+  moreBtn.addEventListener("click",function(){shown+=500;render();});
+  clearBtn.addEventListener("click",function(){input.value="";records=[];shown=100;render();input.focus();});
+  function allText(){return records.map(function(r){return r.output;}).join("\n");}
+  copyBtn.addEventListener("click",function(){
+    var text=allText();
+    function done(){copyBtn.textContent="✓ Copy হয়েছে ("+records.length+" row)";
+      setTimeout(render,1600);}
+    if(navigator.clipboard&&navigator.clipboard.writeText){
+      navigator.clipboard.writeText(text).then(done,function(){fallback();});
+    }else fallback();
+    function fallback(){
+      var ta=document.createElement("textarea");ta.value=text;
+      ta.style.position="fixed";ta.style.opacity="0";document.body.appendChild(ta);
+      ta.select();try{document.execCommand("copy");}catch(e){}
+      document.body.removeChild(ta);done();
+    }
+  });
+  dlBtn.addEventListener("click",function(){
+    var blob=new Blob([allText()+"\n"],{type:"text/plain;charset=utf-8"});
+    var a=document.createElement("a");a.href=URL.createObjectURL(blob);
+    a.download="tokens.txt";document.body.appendChild(a);a.click();
+    setTimeout(function(){URL.revokeObjectURL(a.href);a.remove();},400);
+  });
+  render();
+  if("serviceWorker" in navigator && location.protocol==="https:" && location.pathname.endsWith("/")){
+    navigator.serviceWorker.register("sw.js").catch(function(){});
+  }
+}
+</script>
+</body>
+</html>
