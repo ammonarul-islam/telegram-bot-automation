@@ -43,6 +43,20 @@ ROOT = Path(__file__).resolve().parent.parent
 FRONTEND = ROOT / "frontend" / "index.html"
 DETAILS_FRONTEND = ROOT / "details" / "index.html"
 
+# Installable-app (PWA) static files, whitelisted for the
+# backend-served fallback pages. On GitHub Pages the same files are
+# served directly from frontend/ and details/.
+PWA_FILES = {}
+for _prefix, _folder in (("", "frontend"), ("/frontend", "frontend"),
+                         ("/details", "details")):
+    for _name, _type in (
+        ("manifest.webmanifest", "application/manifest+json; charset=utf-8"),
+        ("sw.js", "text/javascript; charset=utf-8"),
+        ("icon.svg", "image/svg+xml"),
+        ("icon-maskable.svg", "image/svg+xml"),
+    ):
+        PWA_FILES[f"{_prefix}/{_name}"] = (ROOT / _folder / _name, _type)
+
 
 def load_dotenv() -> None:
     """Simple .env loader — no extra dependency. Real env wins."""
@@ -3660,7 +3674,7 @@ class Handler(BaseHTTPRequestHandler):
             state = DETAILS_STATE
             path = "/api" + path[len("/api/details"):]
         try:
-            if self.command in ("GET", "HEAD") and path == "/":
+            if self.command in ("GET", "HEAD") and path in ("/", "/frontend"):
                 # pull fresh HTML from GitHub before serving, when no run is active
                 pulled = maybe_auto_update() if self.command == "GET" else ""
                 if not FRONTEND.exists():
@@ -3682,6 +3696,16 @@ class Handler(BaseHTTPRequestHandler):
                 )
                 if pulled == "backend":
                     threading.Timer(1.0, _restart_for_update).start()
+            elif self.command in ("GET", "HEAD") and path in PWA_FILES:
+                # Installable-app files (manifest/icons/service worker)
+                # for the backend-served fallback pages.
+                file_path, content_type = PWA_FILES[path]
+                if not file_path.exists():
+                    raise ApiError(404, "Not found.")
+                self.send_bytes(
+                    200, file_path.read_bytes(), content_type,
+                    {"Cache-Control": "no-cache"},
+                )
             elif self.command == "GET" and path == "/api/health":
                 self.send_json(200, health())
             elif self.command == "GET" and path == "/api/status":
